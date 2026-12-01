@@ -8,7 +8,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- Require `edge-tts>=7.4.1` (latest release; older versions can be
+- Require `edge-tts>=7.4.2` (latest release; older versions can be
   rejected by Microsoft's speech service).
 
 ## [0.3.2] - 2026-11-06
