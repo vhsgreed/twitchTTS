@@ -34,24 +34,30 @@ from tkinter import messagebox, ttk
 
 from config import get_config_path
 
-VERSION = "0.3.2"
+VERSION = "0.4.0"
 # Main window title. The Windows single-instance guard finds the running
 # window by this exact string, so keep both uses on this constant.
 WINDOW_TITLE = f"Twitch TTS Engine v{VERSION}"
 
+# The log pane is a tk.Text: it keeps every line forever. Every spoken message
+# logs a line, so an untrimmed pane grows without bound over a long stream.
+LOG_LINES_KEPT = 500
+
 def _piper_installed() -> bool:
     try:
-        return importlib.util.find_spec("piper") is not None
+        return importlib.util.find_spec("piper_tts") is not None
     except (ImportError, ValueError):
         return False
 
 
-MODE_LABELS = {"Neural (edge-tts)": "edge"}
+# Local engines first, as in the engine's TTS_MODES.
+MODE_LABELS = {}
 if _piper_installed():
     MODE_LABELS["Piper (offline)"] = "piper"
 if os.name == "nt":
     # Windows SAPI voices exist only on Windows; hide on other OSes.
     MODE_LABELS["System (offline)"] = "system"
+MODE_LABELS["Neural (edge-tts)"] = "edge"
 MODE_KEYS = {key: label for label, key in MODE_LABELS.items()}
 # Next to the executable when frozen (PyInstaller), next to this file otherwise.
 BASE_DIR = os.path.dirname(
@@ -279,6 +285,10 @@ class TwitchTTSShell:
     def _log(self, line: str) -> None:
         self.log_text.config(state="normal")
         self.log_text.insert("end", line + "\n")
+        # Trim from the top so the widget holds a bounded amount of text.
+        lines = int(self.log_text.index("end-1c").split(".")[0]) - 1
+        if lines > LOG_LINES_KEPT:
+            self.log_text.delete("1.0", f"{lines - LOG_LINES_KEPT + 1}.0")
         self.log_text.see("end")
         self.log_text.config(state="disabled")
 
@@ -536,19 +546,68 @@ class TwitchTTSShell:
         win.transient(self.root)
         win.grab_set()
 
-        frame = ttk.Frame(win, padding=12)
-        frame.pack(fill="both", expand=True)
+        outer = ttk.Frame(win, padding=12)
+        outer.pack(fill="both", expand=True)
+        notebook = ttk.Notebook(outer)
+        notebook.pack(fill="both", expand=True)
 
-        rows = []
+        tab_rows: dict[tk.Widget, list] = {}
 
-        def add_row(label: str, widget: tk.Widget) -> None:
-            rows.append((label, widget))
+        def make_tab(title: str) -> ttk.Frame:
+            tab = ttk.Frame(notebook, padding=10)
+            notebook.add(tab, text=title)
+            tab_rows[tab] = []
+            return tab
 
+        general_tab = make_tab("General")
+        voice_tab = make_tab("Voice")
+        chat_tab = make_tab("Chat reading")
+        audio_tab = make_tab("Audio")
+
+        def add_row(tab: tk.Widget, label: str, widget: tk.Widget, hint: tk.Widget | None = None) -> None:
+            tab_rows[tab].append((label, widget, hint))
+
+        def hint_label(parent: tk.Widget, text: str = "") -> ttk.Label:
+            return ttk.Label(parent, text=text, foreground="#666666")
+
+        # ---- General
         channel_var = tk.StringVar(value=cfg.get("twitch_channel", ""))
-        add_row("Twitch channel", ttk.Entry(frame, textvariable=channel_var, width=28))
+        add_row(general_tab, "Twitch channel", ttk.Entry(general_tab, textvariable=channel_var, width=28))
 
-        # Engine first, then a voice from that engine's list. Each engine
-        # keeps its own voice (tts_voice / piper_voice / system_voice).
+        prefix_var = tk.StringVar(value=cfg.get("command_prefix", "!tts"))
+        prefix_entry = ttk.Entry(general_tab, textvariable=prefix_var, width=28)
+        require_prefix_var = tk.BooleanVar(value=bool(cfg.get("require_prefix", True)))
+
+        def _toggle_prefix_entry() -> None:
+            prefix_entry.config(state="normal" if require_prefix_var.get() else "disabled")
+
+        require_prefix_var.trace_add("write", lambda *_: _toggle_prefix_entry())
+        _toggle_prefix_entry()
+        add_row(
+            general_tab,
+            "Require command prefix",
+            ttk.Checkbutton(general_tab, variable=require_prefix_var, command=_toggle_prefix_entry),
+        )
+        add_row(general_tab, "Command prefix", prefix_entry)
+
+        cooldown_var = tk.StringVar(value=str(cfg.get("cooldown_seconds", 3)))
+        add_row(general_tab, "Cooldown (seconds)",
+                ttk.Spinbox(general_tab, from_=0, to=120, textvariable=cooldown_var, width=8))
+
+        maxchars_var = tk.StringVar(value=str(cfg.get("max_chars", 200)))
+        add_row(general_tab, "Max message length",
+                ttk.Spinbox(general_tab, from_=10, to=500, textvariable=maxchars_var, width=8))
+
+        special_var = tk.StringVar(value=", ".join(cfg.get("special_users", [])))
+        add_row(general_tab, "Special users (comma separated)",
+                ttk.Entry(general_tab, textvariable=special_var, width=28))
+
+        close_to_tray_var = tk.BooleanVar(value=bool(cfg.get("close_to_tray", True)))
+        add_row(general_tab, "Close button minimizes to tray",
+                ttk.Checkbutton(general_tab, variable=close_to_tray_var))
+
+        # ---- Voice: engine first, then a voice from that engine's list.
+        # Each engine keeps its own voice (tts_voice / piper_voice / system_voice).
         voice_keys = {"edge": "tts_voice", "piper": "piper_voice", "system": "system_voice"}
         chosen = {mode: str(cfg.get(key) or "") for mode, key in voice_keys.items()}
         if not chosen["piper"]:
@@ -556,18 +615,18 @@ class TwitchTTSShell:
         start_mode = cfg.get("tts_mode", "edge")
         engine_var = tk.StringVar(value=MODE_KEYS.get(start_mode, next(iter(MODE_LABELS))))
         engine_box = ttk.Combobox(
-            frame, textvariable=engine_var, state="readonly", width=28,
+            voice_tab, textvariable=engine_var, state="readonly", width=28,
             values=list(MODE_LABELS.keys()),
         )
-        add_row("Engine", engine_box)
+        add_row(voice_tab, "Engine", engine_box)
 
         voice_var = tk.StringVar()
-        voice_box = ttk.Combobox(frame, textvariable=voice_var, state="readonly", width=28)
+        voice_box = ttk.Combobox(voice_tab, textvariable=voice_var, state="readonly", width=28)
         by_label: dict[str, str] = {}
         voice_cache: dict[str, list] = {start_mode: voices}
         current_mode = {"key": None}
-        add_row("Voice", voice_box)
-        voice_hint = ttk.Label(frame, text="", foreground="#666666")
+        voice_hint = hint_label(voice_tab)
+        add_row(voice_tab, "Voice", voice_box, voice_hint)
 
         def remember_voice() -> None:
             mode = current_mode["key"]
@@ -604,72 +663,110 @@ class TwitchTTSShell:
 
         engine_box.bind("<<ComboboxSelected>>", show_engine)
 
-        prefix_var = tk.StringVar(value=cfg.get("command_prefix", "!tts"))
-        prefix_entry = ttk.Entry(frame, textvariable=prefix_var, width=28)
-        add_row("Command prefix", prefix_entry)
+        fallback_var = tk.BooleanVar(value=bool(cfg.get("tts_fallback", True)))
+        add_row(voice_tab, "Fall back to other engines on failure",
+                ttk.Checkbutton(voice_tab, variable=fallback_var))
 
-        require_prefix_var = tk.BooleanVar(value=bool(cfg.get("require_prefix", True)))
+        # ---- Chat reading: join announcements and speaker names.
+        announce_var = tk.BooleanVar(value=bool(cfg.get("announce_first_chatters", True)))
+        announce_tpl_var = tk.StringVar(
+            value=cfg.get("announce_template") or "{user} joined the chat and says:"
+        )
+        announce_entry = ttk.Entry(chat_tab, textvariable=announce_tpl_var, width=36)
 
-        def _toggle_prefix_entry() -> None:
-            prefix_entry.config(state="normal" if require_prefix_var.get() else "disabled")
+        speak_names_labels = {
+            "Off": "off",
+            "When several people chat": "auto",
+            "Always": "always",
+        }
+        speak_names_keys = {v: k for k, v in speak_names_labels.items()}
+        speak_names_var = tk.StringVar(
+            value=speak_names_keys.get(str(cfg.get("speak_names", "auto")), "When several people chat")
+        )
+        speak_names_box = ttk.Combobox(
+            chat_tab, textvariable=speak_names_var, state="readonly", width=34,
+            values=list(speak_names_labels.keys()),
+        )
+        names_tpl_var = tk.StringVar(value=cfg.get("speak_names_template") or "{user} says:")
+        names_entry = ttk.Entry(chat_tab, textvariable=names_tpl_var, width=36)
+        window_var = tk.StringVar(value=str(cfg.get("multi_chatter_window_seconds", 90)))
+        window_spin = ttk.Spinbox(chat_tab, from_=10, to=600, increment=10, textvariable=window_var, width=8)
+        names_hint = hint_label(chat_tab)
+        names_hints = {
+            "off": "Names are never read (join announcements still are).",
+            "auto": "Read when 2+ people chatted within the window, on speaker change.",
+            "always": "Every message starts with the name.",
+        }
 
-        require_prefix_var.trace_add("write", lambda *_: _toggle_prefix_entry())
-        _toggle_prefix_entry()
-        add_row(
-            "Require command prefix",
-            ttk.Checkbutton(frame, variable=require_prefix_var, command=_toggle_prefix_entry),
+        def _toggle_chat_reading(*_args) -> None:
+            announce_entry.config(state="normal" if announce_var.get() else "disabled")
+            mode = speak_names_labels.get(speak_names_var.get(), "auto")
+            names_entry.config(state="disabled" if mode == "off" else "normal")
+            window_spin.config(state="normal" if mode == "auto" else "disabled")
+            names_hint.config(text=names_hints[mode])
+
+        announce_var.trace_add("write", _toggle_chat_reading)
+        speak_names_box.bind("<<ComboboxSelected>>", _toggle_chat_reading)
+        _toggle_chat_reading()
+
+        add_row(chat_tab, "Announce first-time chatters", ttk.Checkbutton(chat_tab, variable=announce_var))
+        add_row(chat_tab, "Announce template", announce_entry)
+        add_row(chat_tab, "Read names", speak_names_box, names_hint)
+        add_row(chat_tab, "Names template", names_entry)
+        add_row(chat_tab, "Multi-chatter window (seconds)", window_spin)
+
+        session_var = tk.StringVar(
+            value=f"{int(cfg.get('session_chatters', 0))} chatters heard this session"
         )
 
-        cooldown_var = tk.StringVar(value=str(cfg.get("cooldown_seconds", 3)))
-        add_row("Cooldown (seconds)", ttk.Spinbox(frame, from_=0, to=120, textvariable=cooldown_var, width=8))
+        def reset_session() -> None:
+            self._post("/api/control", {"action": "reset_session"})
+            session_var.set("Session reset: everyone is announced again")
 
-        maxchars_var = tk.StringVar(value=str(cfg.get("max_chars", 200)))
-        add_row("Max message length", ttk.Spinbox(frame, from_=10, to=500, textvariable=maxchars_var, width=8))
+        session_row = ttk.Frame(chat_tab)
+        ttk.Button(session_row, text="Reset session", command=reset_session).pack(side="left")
+        ttk.Label(session_row, textvariable=session_var, foreground="#666666").pack(side="left", padx=(8, 0))
+        add_row(chat_tab, "New stream, same app", session_row)
 
-        special_var = tk.StringVar(value=", ".join(cfg.get("special_users", [])))
-        add_row("Special users (comma separated)", ttk.Entry(frame, textvariable=special_var, width=28))
-
+        # ---- Audio
         audio = cfg.get("audio") if isinstance(cfg.get("audio"), dict) else {}
         volume_var = tk.DoubleVar(value=float(audio.get("volume", 0.8)) * 100)
-        volume_scale = ttk.Scale(frame, from_=0, to=100, variable=volume_var, length=200)
-        add_row("Audio volume", volume_scale)
+        add_row(audio_tab, "Audio volume", ttk.Scale(audio_tab, from_=0, to=100, variable=volume_var, length=200))
 
         muted_var = tk.BooleanVar(value=bool(audio.get("muted", False)))
-        add_row("Muted by default", ttk.Checkbutton(frame, variable=muted_var))
+        add_row(audio_tab, "Muted by default", ttk.Checkbutton(audio_tab, variable=muted_var))
 
         queue_var = tk.StringVar(value=str(audio.get("queue_size", 50)))
-        add_row("Audio queue size", ttk.Spinbox(frame, from_=1, to=500, textvariable=queue_var, width=8))
+        add_row(audio_tab, "Audio queue size",
+                ttk.Spinbox(audio_tab, from_=1, to=500, textvariable=queue_var, width=8))
 
-        close_to_tray_var = tk.BooleanVar(value=bool(cfg.get("close_to_tray", True)))
-        add_row("Close button minimizes to tray", ttk.Checkbutton(frame, variable=close_to_tray_var))
-
-        fallback_var = tk.BooleanVar(value=bool(cfg.get("tts_fallback", True)))
-        add_row("Fall back to other engines on failure", ttk.Checkbutton(frame, variable=fallback_var))
-
-        grid_row = 0
-        for label, widget in rows:
-            ttk.Label(frame, text=label).grid(row=grid_row, column=0, sticky="w", padx=(0, 8), pady=3)
-            widget.grid(row=grid_row, column=1, sticky="w", pady=3)
-            grid_row += 1
-            if widget is voice_box:
-                voice_hint.grid(row=grid_row, column=1, sticky="w")
+        for tab, rows in tab_rows.items():
+            grid_row = 0
+            for label, widget, hint in rows:
+                ttk.Label(tab, text=label).grid(row=grid_row, column=0, sticky="w", padx=(0, 8), pady=3)
+                widget.grid(row=grid_row, column=1, sticky="w", pady=3)
                 grid_row += 1
-        rows = [None] * grid_row  # later rows are placed after these
+                if hint is not None:
+                    hint.grid(row=grid_row, column=1, sticky="w")
+                    grid_row += 1
+        hint_label(chat_tab, "{user} is replaced by the chatter's name.").grid(
+            row=len(tab_rows[chat_tab]) + 2, column=0, columnspan=2, sticky="w", pady=(6, 0)
+        )
         show_engine()
 
         ttk.Label(
-            frame,
+            outer,
             text=(
                 "Most settings apply immediately; channel, ports and audio "
                 "device need a restart (Save & Restart applies everything now)."
             ),
             foreground="#666666",
-        ).grid(row=len(rows), column=0, columnspan=2, sticky="w", pady=(6, 0))
+        ).pack(anchor="w", pady=(8, 0))
         ttk.Label(
-            frame,
+            outer,
             text=f"Config file: {get_config_path()}",
             foreground="#888888",
-        ).grid(row=len(rows) + 1, column=0, columnspan=2, sticky="w", pady=(0, 6))
+        ).pack(anchor="w", pady=(0, 6))
 
         def collect() -> dict:
             special = [u.strip() for u in special_var.get().split(",") if u.strip()]
@@ -687,6 +784,11 @@ class TwitchTTSShell:
                 "special_users": special,
                 "close_to_tray": close_to_tray_var.get(),
                 "tts_fallback": fallback_var.get(),
+                "announce_first_chatters": announce_var.get(),
+                "announce_template": announce_tpl_var.get().strip() or "{user} joined the chat and says:",
+                "speak_names": speak_names_labels.get(speak_names_var.get(), "auto"),
+                "speak_names_template": names_tpl_var.get().strip() or "{user} says:",
+                "multi_chatter_window_seconds": int(float(window_var.get() or 90)),
                 "audio": {
                     "volume": max(0.0, min(1.0, volume_var.get() / 100.0)),
                     "muted": muted_var.get(),
@@ -732,8 +834,8 @@ class TwitchTTSShell:
                 win.destroy()
                 self._restart_engine()
 
-        btns = ttk.Frame(frame)
-        btns.grid(row=len(rows) + 2, column=0, columnspan=2, sticky="w", pady=(8, 0))
+        btns = ttk.Frame(outer)
+        btns.pack(anchor="w", pady=(4, 0))
         ttk.Button(btns, text="Save", command=on_save).pack(side="left", padx=(0, 6))
         ttk.Button(btns, text="Save & Restart", command=on_save_restart).pack(side="left", padx=(0, 6))
         ttk.Button(btns, text="Cancel", command=win.destroy).pack(side="left")

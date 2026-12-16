@@ -30,7 +30,13 @@ def get_config_dir() -> str:
 
     Windows: ``%APPDATA%`` + ``TwitchTTS``. Linux/macOS:
     ``$XDG_CONFIG_HOME/TwitchTTS`` (default ``~/.config/TwitchTTS``).
+
+    ``TWITCHTTS_CONFIG_DIR`` overrides both cases, so tests and local
+    end-to-end runs never read or write the real user configuration.
     """
+    override = os.environ.get("TWITCHTTS_CONFIG_DIR")
+    if override:
+        return os.path.abspath(os.path.expanduser(override))
     if is_frozen():
         if os.name == "nt":
             base = os.environ.get("APPDATA") or os.path.expanduser("~")

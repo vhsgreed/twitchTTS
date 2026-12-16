@@ -18,11 +18,11 @@ if exist ".venv\Scripts\python.exe" (
   --hidden-import cffi ^
   --hidden-import _cffi_backend ^
   --hidden-import pystray._win32 ^
-  --hidden-import piper.espeakbridge ^
-  --collect-data piper ^
-  --collect-binaries piper ^
+  --hidden-import piper_tts.espeakbridge ^
+  --collect-data piper_tts ^
+  --collect-binaries piper_tts ^
   --collect-binaries onnxruntime ^
-  --exclude-module piper.train ^
+  --exclude-module piper_tts.train ^
   --exclude-module torch ^
   twitchtts_app.py
 echo.

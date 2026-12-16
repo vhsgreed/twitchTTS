@@ -42,7 +42,7 @@ _download_lock = threading.Lock()
 def available() -> bool:
     """True when the piper-tts package can be imported."""
     try:
-        return importlib.util.find_spec("piper") is not None
+        return importlib.util.find_spec("piper_tts") is not None
     except (ImportError, ValueError):
         return False
 
@@ -134,8 +134,8 @@ def _load_lean(model_path: str):
     off around 300 MB for about 40 ms more per message.
     """
     import onnxruntime
-    from piper import PiperVoice
-    from piper.config import PiperConfig
+    from piper_tts import PiperVoice
+    from piper_tts.config import PiperConfig
 
     with open(f"{model_path}.json", encoding="utf-8") as f:
         config = PiperConfig.from_dict(json.load(f))
@@ -156,7 +156,7 @@ def _voice(name: str):
                 voice = _load_lean(path)
             except Exception:
                 # piper-tts API drift: fall back to the stock loader.
-                from piper import PiperVoice
+                from piper_tts import PiperVoice
 
                 voice = PiperVoice.load(path)
             _loaded[name] = voice

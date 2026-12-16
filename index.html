@@ -524,7 +524,8 @@
                 });
 
                 if (!serverAudioMode && !isMuted && data.text) {
-                    speechQueue.push(data.text);
+                    // The engine adds join/name prefixes as data.speak.
+                    speechQueue.push(data.speak || data.text);
                     processQueue();
                 }
             };

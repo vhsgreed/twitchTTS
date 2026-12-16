@@ -5,23 +5,27 @@ tray, plays through your speakers — made for stream overlays and local
 monitoring.
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
-![Version](https://img.shields.io/badge/version-0.3.2-green)
+![Version](https://img.shields.io/badge/version-0.4.0-green)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-important)
 
 ## Features
 
 - **Anonymous Twitch IRC** — no Twitch developer account or tokens needed
-- **Three TTS engines** — cloud neural voices via [edge-tts](https://github.com/rany2/edge-tts)
-  (default, needs internet), offline neural voices via
-  [Piper](https://github.com/OHF-Voice/piper1-gpl) (Windows and Linux), or
-  offline Windows SAPI voices; switch live in the app
-- **Automatic fallback** — when edge-tts fails (no internet, or Microsoft
-  rejecting the client), messages are spoken with Piper instead of dropped
+- **Local engines first** — offline neural voices via
+  [Piper](https://github.com/OHF-Voice/piper1-gpl) (default, Windows and
+  Linux) and the built-in Windows SAPI voices. Cloud neural voices via
+  [edge-tts](https://github.com/rany2/edge-tts) are optional; switch live
+  in the app
+- **Automatic fallback** — when an engine fails, the message is spoken with
+  the next one (Piper, then Windows SAPI, then edge-tts) instead of dropped
 - **Desktop app (Windows, Linux)** — control panel with mute/skip, voice + engine selector,
   volume, now-playing, live log, and an Options page for configuration
 - **Minimizable** to tray!
 - **Viewer voice command** — `!voice <name>` lets viewers pick their own
   voice, remembered per user across restarts
+- **Chat reading** — announces each viewer's first message of the session
+  ("godlikesac joined the chat and says: ...") and reads names when several
+  people are chatting, only when the speaker changes; templates editable
 - **Host audio playback** — bounded queue, skip, live volume/mute
 - **Content sanitization** — strips Twitch/BTTV/FFZ/7TV emotes, emojis, and
   URLs before synthesis
@@ -35,7 +39,9 @@ monitoring.
 
 Download `twitchTTS.exe` from the [latest release](https://github.com/vhsgreed/twitchTTS/releases)
 and run it. First launch creates `config.json` in `%APPDATA%\TwitchTTS`;
-open the window and use **Options...** to set your channel.
+open the window and use **Options...** to set your channel. It also
+downloads the default Piper voice (~60 MB); until that finishes, messages
+are spoken with the built-in Windows voice.
 
 ### Linux
 
@@ -49,7 +55,7 @@ pip install -r requirements.txt
 python twitchtts_app.py
 ```
 
-Neural voices need `edge-tts>=7.4.2`: Microsoft's speech service rejects
+The edge-tts voices need `edge-tts>=7.4.2`: Microsoft's speech service rejects
 older edge-tts releases with `403 Invalid response status`. A daily
 workflow raises this pin when a newer edge-tts passes a synthesis test;
 upgrade with `pip install -U edge-tts`.
@@ -71,12 +77,12 @@ your channel in `config.json` (auto-created from `config.example.json`):
 |---|---|
 | **Mute / Skip** | Mute host audio / skip the current message |
 | **Voice** | Select the active voice (neural or system) |
-| **Engine** | Switch between Neural (edge-tts, cloud), Piper (offline) and System (SAPI, offline, Windows) |
+| **Engine** | Switch between Piper (offline), System (SAPI, offline, Windows) and Neural (edge-tts, cloud) |
 | **Volume** | Vertical slider; adjusts host playback volume |
 | **Now Playing** | Current message + queue depth |
 | **Engine Log** | Real-time status |
 | **About** | Version, license, third-party software |
-| **Options...** | Edit config from the GUI ("Save & Restart" applies immediately) |
+| **Options...** | Edit config from the GUI, in tabs: General, Voice, Chat reading, Audio ("Save & Restart" applies immediately) |
 
 ## Tray Icon
 
@@ -103,8 +109,8 @@ instead of by hand.
 | `twitch_channel` | `your_channel_name` | Target Twitch channel |
 | `http_port` / `stream_port` | `8080` / `8081` | API / SSE stream ports |
 | `tts_voice` | `en-US-JennyNeural` | edge-tts voice |
-| `tts_mode` | `edge` | `edge` (cloud), `piper` (offline neural) or `system` (offline SAPI, Windows) |
-| `tts_fallback` | `true` | When the active engine fails, try the others (edge -> Piper -> SAPI) |
+| `tts_mode` | `piper` | `piper` (offline neural), `system` (offline SAPI, Windows) or `edge` (cloud) |
+| `tts_fallback` | `true` | When the active engine fails, try the others (Piper -> SAPI -> edge) |
 | `piper_voice` | `en_US-joe-medium` | Piper voice; any name from the [voice list](https://huggingface.co/rhasspy/piper-voices) |
 | `system_voice` | `""` | Windows SAPI voice; empty = Windows default |
 | `piper_auto_download` | `true` | Download the Piper voice (~60 MB) on first run |
@@ -113,7 +119,30 @@ instead of by hand.
 | `cooldown_seconds` | `3` | Per-user cooldown between messages |
 | `max_chars` | `200` | Max accepted message length |
 | `close_to_tray` | `true` | Close button minimizes to tray |
+| `announce_first_chatters` | `true` | Prefix a viewer's first message of the session with `announce_template` |
+| `announce_template` | `{user} joined the chat and says:` | `{user}` is the chatter's name |
+| `speak_names` | `auto` | `off`, `auto` (name read on speaker change while 2+ people chat) or `always` |
+| `speak_names_template` | `{user} says:` | Name prefix for `speak_names` |
+| `multi_chatter_window_seconds` | `90` | `auto` treats chat as multi-chatter while 2+ users chatted within this window |
 | `audio.*` | `enabled: true, volume: 0.8, muted: false, queue_size: 50` | Host playback |
+
+## Choosing an engine
+
+| Engine | Runs | Good for |
+|---|---|---|
+| **Piper** (default) | On your PC, offline | Natural-sounding voices without a cloud service |
+| **System** (Windows SAPI) | On your PC, offline | Low-memory PCs: no voice model to load |
+| **Neural** (edge-tts) | Microsoft's cloud | The widest choice of voices and languages |
+
+edge-tts relies on an unofficial Microsoft endpoint that can change without
+notice, which is why the local engines come first. It sends the message
+text to Microsoft. With `tts_fallback` on, that also happens when every
+local engine fails; turn it off to stay fully offline.
+
+On a low-memory PC, pick **System** and turn `tts_fallback` off: with
+fallback on, the Piper voice is loaded as well so it is ready if needed.
+
+Updating keeps the engine already set in your `config.json`.
 
 ## Offline voices (Piper)
 
@@ -128,6 +157,26 @@ downloads on save.
 Voices carry their own dataset licenses. The default, `en_US-joe-medium`, is
 CC0. Some voices (for example `ryan`, `hfc_*`) are CC BY-NC-SA, i.e. not for
 monetized streams; check the voice's `MODEL_CARD` before using it.
+
+## Chat reading
+
+A "session" runs from engine start (an IRC reconnect does not reset it).
+**Options... > Chat reading > Reset session** starts a new one without
+restarting, e.g. for a new stream.
+
+- **First-time chatters:** the first message from each viewer is read as
+  "godlikesac joined the chat and says: hello". Twitch's own join events are
+  batched, delayed and include lurkers, so the announcement rides on the
+  first message instead.
+- **Names (`auto`):** while only one person is chatting, messages are read
+  plainly. Once two or more users have chatted within the window, the name
+  is read whenever the speaker changes ("godlikesac says: ...", "ddexter
+  says: ..."); repeated messages from the same person are not re-named. When
+  the others go quiet past the window, names stop again. The decision is
+  made at playback time, so it follows what the audience hears.
+- A join announcement replaces the name prefix, never both.
+- Names are read the easy way: underscores become spaces and trailing
+  digits are dropped (`xx_dexter_420` -> "xx dexter").
 
 ## Chat commands
 
@@ -152,7 +201,7 @@ engine via a hidden `--engine` flag.
 The app runs on Linux: the full tray app on desktop (needs an X display or
 XWayland, python3-tk, and python3-gi for the tray right-click menu; left click
 opens the window, right click shows Open/Mute/About/Exit as on Windows), or a headless engine service on servers.
-Windows-only bits: SAPI system voices (the engine falls back to edge and
+Windows-only bits: SAPI system voices (the engine uses Piper instead and
 the mode selector hides "System (offline)") and host-audio playback on
 headless machines (audio plays in the browser UI instead).
 
@@ -188,6 +237,7 @@ ssh -L 8080:localhost:8080 -L 8081:localhost:8081 user@server
   volume/mute, and 5 ms fade in/out
 - `emotes.py` / `sanitize.py` — BTTV/FFZ/7TV emote loading and text cleaning
 - `piper_engine.py` — optional Piper engine: voice download, loading, WAV synthesis
+- `announce.py` — `SpeakerTracker`: first-chatter announcements and speaker names
 - `config.py` — config path resolution (repo dir for source, `%APPDATA%` for exe)
 - `twitchtts_app.py` — tray shell / control window; single-instance guard
 

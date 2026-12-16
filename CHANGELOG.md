@@ -6,10 +6,57 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-16
+
+### Added
+
+- First-time chatter announcements: a viewer's first message of the session
+  is read as "{user} joined the chat and says: ...". Toggle and template in
+  Options (`announce_first_chatters`, `announce_template`).
+- Speaker names: `speak_names` = `off` / `auto` / `always`, template
+  `speak_names_template` ("{user} says:"). `auto` reads the name only while
+  two or more people chatted within `multi_chatter_window_seconds` (90) and
+  only when the speaker changes, so it moves between single- and
+  multi-chatter reading on its own.
+- "Reset session" button (Options > Chat reading) and `reset_session`
+  action on `/api/control`.
+- Unit tests (`python -m unittest discover -s tests`).
+
 ### Changed
 
+- Local engines come first. New installs start on Piper instead of
+  edge-tts, and the fallback order is Piper, Windows SAPI, edge-tts.
+  Existing configs keep their engine.
+- The Options window is split into tabs: General, Voice, Chat reading, Audio.
 - Require `edge-tts>=7.4.2` (latest release; older versions can be
   rejected by Microsoft's speech service).
+- Require `piper-tts>=1.9.2`, which renamed its package to `piper_tts`.
+
+### Fixed
+
+- The main window's log pane no longer grows without bound: it keeps the
+  newest 500 lines, and idle windows no longer reconnect every 28 seconds.
+- Windows exe: build with piper-tts 1.9, whose rename left Piper out of the
+  exe and crashed the engine on the first message.
+- Windows: rejected POST requests get their error reply instead of an
+  occasional connection reset.
+
+### Security
+
+- Requests with a non-loopback `Host` header are refused, so a DNS name
+  rebound to 127.0.0.1 cannot reach the API or the UI.
+- Cross-site requests are refused via `Sec-Fetch-Site`, which also covers
+  pages that suppress `Origin` and `Referer`. The UI's own same-site requests
+  (port 8080 to 8081) are still accepted when `Origin` is loopback.
+- The static file server publishes only the UI files. `config.json`,
+  `user_voices.json` and the sources are no longer downloadable.
+- `twitch_channel` is reduced to a Twitch login before it is placed in the
+  IRC JOIN line, so a value containing CRLF cannot inject IRC commands.
+- Responses carry `Content-Security-Policy` (frame-ancestors none),
+  `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff` and
+  `Referrer-Policy: no-referrer`.
+- `tools/pentest_local.py` and `tools/leaktest.py` exercise the local HTTP,
+  SSE and IRC surface and the engine memory behaviour.
 
 ## [0.3.2] - 2026-11-06
 

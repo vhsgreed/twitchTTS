@@ -1,5 +1,5 @@
 edge-tts>=7.4.2
-piper-tts>=1.8.0
+piper-tts>=1.9.2
 miniaudio>=1.63
 pillow>=10.0
 pygame-ce>=2.5.8

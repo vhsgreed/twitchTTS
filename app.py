@@ -31,6 +31,7 @@ from pathlib import Path
 
 import edge_tts
 
+import announce
 import piper_engine
 from config import get_config_dir, get_config_path, load_config, save_config
 from emotes import fetch_emote_names
@@ -105,9 +106,26 @@ audio_state["muted"] = bool(AUDIO_CONFIG.get("muted", False))
 audio_state["volume"] = max(0.0, min(1.0, float(AUDIO_CONFIG.get("volume", 0.8))))
 server_voice = DEFAULT_TTS_VOICE
 
-# TTS engine mode: "edge" (cloud neural), "piper" (offline neural, needs the
-# piper-tts package) or "system" (Windows SAPI, offline).
-TTS_MODES = ("edge", "piper", "system")
+# Chat reading: join announcements and speaker names (see announce.py).
+speakers = announce.SpeakerTracker()
+
+
+def apply_chat_reading(cfg: dict) -> None:
+    speakers.configure(
+        announce=bool(cfg.get("announce_first_chatters", True)),
+        announce_template=cfg.get("announce_template", announce.DEFAULT_ANNOUNCE_TEMPLATE),
+        speak_names=cfg.get("speak_names", "auto"),
+        speak_names_template=cfg.get("speak_names_template", announce.DEFAULT_SPEAK_NAMES_TEMPLATE),
+        multi_window=cfg.get("multi_chatter_window_seconds", announce.DEFAULT_MULTI_WINDOW),
+    )
+
+
+apply_chat_reading(CONFIG)
+
+# TTS engine mode: "piper" (offline neural, needs the piper-tts package),
+# "system" (Windows SAPI, offline) or "edge" (cloud neural). Local engines
+# come first: this is also the fallback order.
+TTS_MODES = ("piper", "system", "edge")
 ENGINE_NAMES = {"edge": "edge-tts", "piper": "Piper", "system": "Windows SAPI"}
 
 
@@ -122,16 +140,19 @@ def mode_unsupported(mode: str) -> str | None:
     return None
 
 
+# New configs start on Piper (config.example.json); a config from before
+# tts_mode existed keeps edge, so an update never changes the voice.
 TTS_MODE = str(CONFIG.get("tts_mode", "edge")).lower()
 if mode_unsupported(TTS_MODE):
+    _usable = next(m for m in TTS_MODES if mode_unsupported(m) is None)
     print(
         f"[{datetime.now().strftime('%H:%M:%S')}] "
-        f"{mode_unsupported(TTS_MODE)}; falling back to edge",
+        f"{mode_unsupported(TTS_MODE)}; using {ENGINE_NAMES[_usable]}",
         flush=True,
     )
-    TTS_MODE = "edge"
+    TTS_MODE = _usable
 # When the active engine fails, try the other available engines in
-# TTS_MODES order (edge -> Piper -> SAPI) instead of dropping the message.
+# TTS_MODES order (Piper -> SAPI -> edge) instead of dropping the message.
 TTS_FALLBACK = bool(CONFIG.get("tts_fallback", True))
 PIPER_VOICE = str(CONFIG.get("piper_voice") or piper_engine.DEFAULT_VOICE)
 # SAPI voice name; empty means the Windows default voice.
@@ -141,6 +162,14 @@ PIPER_AUTO_DOWNLOAD = bool(CONFIG.get("piper_auto_download", True))
 # does not wait on a dead service before falling back.
 EDGE_RETRY_SECONDS = 60
 edge_down_until = 0.0
+
+# IRC endpoint. The environment override lets local end-to-end tests and the
+# fake-IRC harness point the listener at 127.0.0.1 without touching DNS.
+IRC_HOST = os.environ.get("TWITCHTTS_IRC_HOST", "irc.chat.twitch.tv")
+try:
+    IRC_PORT = int(os.environ.get("TWITCHTTS_IRC_PORT", "6667"))
+except ValueError:
+    IRC_PORT = 6667
 
 
 # Each engine keeps its own voice: names are engine-specific, so switching
@@ -311,6 +340,50 @@ def app_log(message: str, level: str = "info") -> None:
         asyncio.run_coroutine_threadsafe(broadcast(json.dumps(entry)), main_loop)
 
 
+LOOPBACK_HOSTS = ("localhost", "127.0.0.1", "::1")
+TRUSTED_FETCH_SITES = ("same-origin", "none")
+
+
+def host_allowed(host_header: str | None) -> bool:
+    """Accept only loopback ``Host`` values (DNS-rebinding defence).
+
+    A rebound name (``evil.example``) that resolves to 127.0.0.1 arrives with
+    its own name in the Host header, so refusing anything but loopback keeps
+    the API and the UI out of reach. A missing Host (HTTP/1.0 clients, curl)
+    is allowed.
+    """
+    if host_header is None:
+        return True
+    value = host_header.strip().lower()
+    if value.startswith("["):  # [::1]:8080
+        name = value.partition("]")[0].lstrip("[")
+    elif value.count(":") == 1:  # name:port
+        name, _, port = value.partition(":")
+        if port and not port.isdigit():
+            return False
+    else:
+        name = value
+    return name.rstrip(".") in LOOPBACK_HOSTS
+
+
+def fetch_site_allowed(site: str | None, origin: str | None = None) -> bool:
+    """Reject requests the browser marks as coming from another site.
+
+    ``Sec-Fetch-Site`` cannot be forged by page script, so this closes the
+    "img tag with Referrer-Policy: no-referrer" hole even when Origin and
+    Referer are absent. ``same-site`` is allowed only with a loopback Origin:
+    the UI on port 8080 talks to the SSE and API ports, which is same-site but
+    not same-origin. Any other site gets 403. Requests from non-browser
+    clients send no such header and pass.
+    """
+    if not site:
+        return True
+    value = site.strip().lower()
+    if value in TRUSTED_FETCH_SITES:
+        return True
+    return value == "same-site" and origin is not None and origin_allowed(origin)
+
+
 def origin_allowed(origin: str | None) -> bool:
     """Allow empty origins (curl/CLI) and loopback browser origins.
 
@@ -326,13 +399,40 @@ def origin_allowed(origin: str | None) -> bool:
     return host in ("localhost", "127.0.0.1", "::1")
 
 
-def header_origin(request_text: str) -> str | None:
-    """Extract the Origin (or Referer) header from a raw HTTP request."""
+def header_value(request_text: str, name: str) -> str | None:
+    """Read one header from a raw HTTP request head (case-insensitive)."""
+    wanted = name.lower()
     for line in request_text.split("\r\n")[1:]:
-        name, _, value = line.partition(":")
-        if name.lower() in ("origin", "referer"):
+        key, _, value = line.partition(":")
+        if key.strip().lower() == wanted:
             return value.strip()
     return None
+
+
+def header_origin(request_text: str) -> str | None:
+    """Extract the Origin (or Referer) header from a raw HTTP request."""
+    return header_value(request_text, "origin") or header_value(request_text, "referer")
+
+
+STATIC_TOP_LEVEL = {"/", "/index.html", "/styles.css", "/favicon.ico"}
+STATIC_PREFIXES = ("/assets/",)
+STATIC_EXTENSIONS = (".html", ".css", ".js", ".svg", ".png", ".jpg", ".jpeg",
+                     ".webp", ".gif", ".ico", ".woff", ".woff2")
+
+
+def static_path_allowed(path: str) -> bool:
+    """Only the UI files are public.
+
+    Everything else in the bundle directory (config.json, sources, voice
+    files) must stay unreachable, both in a checkout and in a frozen build.
+    """
+    if path in STATIC_TOP_LEVEL:
+        return True
+    if not path.startswith(STATIC_PREFIXES):
+        return False
+    if ".." in path or "\\" in path or "\x00" in path:
+        return False
+    return path.lower().endswith(STATIC_EXTENSIONS)
 
 
 def check_cooldown(user: str) -> bool:
@@ -383,7 +483,7 @@ def adjust_volume(delta: float) -> None:
     broadcast_control_state()
 
 
-def enqueue_speech(user: str, text: str) -> None:
+def enqueue_speech(user: str, text: str, first: bool = False) -> None:
     """Add a chat message to the host-audio queue, dropping the oldest when full."""
     if speech_queue is None:
         return
@@ -393,7 +493,7 @@ def enqueue_speech(user: str, text: str) -> None:
         except queue.Empty:
             pass
         app_log("Audio queue full: dropped oldest message", level="warn")
-    speech_queue.put_nowait((user, text, resolve_voice(user)))
+    speech_queue.put_nowait((user, text, resolve_voice(user), first))
     broadcast_control_state()
 
 
@@ -405,16 +505,21 @@ def audio_worker() -> None:
         item = speech_queue.get()
         if item is None:
             return
-        user, text, voice = item
+        user, text, voice, first = item
+        # Decide the name prefix now, in playback order, so "the speaker
+        # changed" matches what the audience hears.
+        spoken = speakers.compose(user, text, first)
         try:
-            mp3 = generate_tts_audio_sync(text, voice)
+            mp3 = generate_tts_audio_sync(spoken, voice)
         except Exception as exc:
             app_log(f"TTS generation failed for {user}: {exc}", level="error")
             continue
         if audio_player is None:
             continue
-        audio_player.play(mp3)
-        app_log(f"Now speaking: {user}: {text}")
+        if not audio_player.play(mp3):
+            continue
+        speakers.mark_spoken(user)
+        app_log(f"Now speaking: {user}: {spoken}")
         payload = json.dumps({"type": "now_playing", "user": user, "text": text})
         if main_loop and main_loop.is_running():
             asyncio.run_coroutine_threadsafe(broadcast(payload), main_loop)
@@ -710,8 +815,12 @@ def get_cached_voices() -> list[dict]:
 async def load_third_party_emotes() -> None:
     """Fetch BTTV/FFZ/7TV emote names off the event loop, best-effort."""
     global third_party_emotes
+    channel = safe_channel(TWITCH_CHANNEL)
+    if not channel:
+        app_log("Emote filter skipped: twitch_channel is empty or invalid", level="warn")
+        return
     try:
-        names, info = await asyncio.to_thread(fetch_emote_names, TWITCH_CHANNEL)
+        names, info = await asyncio.to_thread(fetch_emote_names, channel)
         third_party_emotes = names
         app_log(f"Emote filter ready: {info}")
     except Exception as exc:
@@ -759,10 +868,19 @@ async def broadcast(payload: str) -> None:
     await _write_to_clients(f"data: {payload}\n\n".encode("utf-8"))
 
 
+# Connect/disconnect lines are useful live, but replaying them to a client
+# that is reconnecting turns the log pane into a loop of its own noise.
+_SSE_NOISE_PREFIXES = ("SSE client connected:", "SSE client disconnected:")
+
+
+def _is_connection_noise(entry: dict) -> bool:
+    return str(entry.get("message", "")).startswith(_SSE_NOISE_PREFIXES)
+
+
 async def send_log_history(writer: asyncio.StreamWriter) -> None:
     """Replay buffered log entries to a newly connected browser."""
     with log_lock:
-        history = list(log_buffer)
+        history = [entry for entry in log_buffer if not _is_connection_noise(entry)]
 
     for entry in history:
         message = f"data: {json.dumps(entry)}\n\n".encode("utf-8")
@@ -856,14 +974,40 @@ def parse_emote_ranges(emotes_tag: str) -> list[tuple[int, int]]:
     return ranges
 
 
+_CHANNEL_PREFIX = re.compile(r"^[a-z0-9_]{1,25}")
+TWITCH_LOGIN_MAX = 25
+
+
+def safe_channel(name: str) -> str:
+    """A Twitch login safe to put in an IRC command.
+
+    Twitch logins are ``[a-z0-9_]{1,25}``. Everything from the first other
+    character on is dropped, so a configured channel such as
+    ``foo\\r\\nQUIT :x`` cannot end the JOIN line early and inject another
+    IRC command.
+    """
+    cleaned = str(name).strip().lower().lstrip("#").lstrip()
+    match = _CHANNEL_PREFIX.match(cleaned)
+    return match.group(0) if match else ""
+
+
+def join_message(channel: str) -> bytes:
+    """The JOIN line for ``channel``, or empty bytes when the name is unusable."""
+    name = safe_channel(channel)
+    return f"JOIN #{name}\r\n".encode("utf-8") if name else b""
+
+
 async def _listen_to_twitch_chat() -> None:
     """Read Twitch IRC, filter eligible messages, and publish chat events."""
-    reader, writer = await asyncio.open_connection("irc.chat.twitch.tv", 6667)
+    reader, writer = await asyncio.open_connection(IRC_HOST, IRC_PORT)
 
     # Request IRCv3 tags so Twitch tells us the exact emote character ranges.
     writer.write(b"CAP REQ :twitch.tv/tags\r\n")
     writer.write(b"NICK justinfan12345\r\n")
-    writer.write(f"JOIN #{TWITCH_CHANNEL.lower()}\r\n".encode("utf-8"))
+    join = join_message(TWITCH_CHANNEL)
+    if not join:
+        raise RuntimeError(f"twitch_channel is empty or invalid: {TWITCH_CHANNEL!r}")
+    writer.write(join)
     await writer.drain()
 
     app_log(f"Connected anonymously to #{TWITCH_CHANNEL} (tags enabled)")
@@ -919,11 +1063,17 @@ async def _listen_to_twitch_chat() -> None:
         if not is_special_user and not check_cooldown(user):
             continue
 
-        payload = json.dumps({"type": "chat", "user": user, "text": text})
-        await broadcast(payload)
+        first = speakers.note_arrival(user)
+        event = {"type": "chat", "user": user, "text": text}
+        if not audio_enabled:
+            # Browser playback speaks in arrival order, so decide the
+            # prefix here and hand the page the full line to say.
+            event["speak"] = speakers.compose(user, text, first)
+            speakers.mark_spoken(user)
+        await broadcast(json.dumps(event))
 
         if audio_enabled:
-            enqueue_speech(user, text)
+            enqueue_speech(user, text, first)
 
 
 async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -939,9 +1089,19 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
         close_writer(writer)
         return
 
-    origin = header_origin(request_data.decode("utf-8", errors="replace"))
-    if not origin_allowed(origin):
-        app_log(f"Blocked SSE client from origin: {origin}", level="warn")
+    request_text = request_data.decode("utf-8", errors="replace")
+    origin = header_origin(request_text)
+    host = header_value(request_text, "host")
+    fetch_site = header_value(request_text, "sec-fetch-site")
+    if (
+        not origin_allowed(origin)
+        or not host_allowed(host)
+        or not fetch_site_allowed(fetch_site, origin)
+    ):
+        app_log(
+            f"Blocked SSE client (origin={origin}, host={host}, fetch-site={fetch_site})",
+            level="warn",
+        )
         writer.write(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
         await writer.drain()
         close_writer(writer)
@@ -977,19 +1137,38 @@ async def handle_client(reader: asyncio.StreamReader, writer: asyncio.StreamWrit
 
 
 async def sse_heartbeat() -> None:
-    """Keep idle SSE connections alive through proxies and browser networking."""
+    """Keep idle SSE connections alive through proxies and browser networking.
+
+    The interval must stay well under a client's read timeout: the desktop
+    shell reads with a 15 s socket timeout, and a 15 s heartbeat made every
+    idle connection race that timeout and drop about every other beat (the
+    shell reconnected every ~28 s, forever, spamming the log pane).
+    """
     while True:
-        await asyncio.sleep(15)
+        await asyncio.sleep(5)
         await _write_to_clients(b": keepalive\n\n")
 
 
-def start_http_server() -> None:
-    """Serve static files and the HTTP endpoints for voices and TTS audio."""
-    web_root = BUNDLE_DIR
+class ThreadedHTTPServer(socketserver.ThreadingTCPServer):
+    """One thread per connection; daemon threads never block process exit."""
+
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+def make_http_server(
+    host: str = "127.0.0.1", port: int = 0, web_root: Path | str | None = None
+) -> ThreadedHTTPServer:
+    """Build (but do not start) the web UI server.
+
+    Kept separate from :func:`start_http_server` so tests can bind port 0 and
+    drive the real handler without touching the user's configured port.
+    """
+    root = Path(web_root) if web_root is not None else BUNDLE_DIR
 
     class Handler(http.server.SimpleHTTPRequestHandler):
         def __init__(self, *args, **kwargs):
-            super().__init__(*args, directory=str(web_root), **kwargs)
+            super().__init__(*args, directory=str(root), **kwargs)
 
         def log_message(self, format, *args):
             return
@@ -998,16 +1177,41 @@ def start_http_server() -> None:
             self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
             self.send_header("Pragma", "no-cache")
             self.send_header("Expires", "0")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+                "style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+                "media-src 'self' blob: data:; "
+                "connect-src 'self' http://127.0.0.1:* http://localhost:*; "
+                "frame-ancestors 'none'; object-src 'none'; base-uri 'none'",
+            )
             super().end_headers()
 
         def _api_origin_allowed(self) -> bool:
             origin = self.headers.get("Origin") or self.headers.get("Referer")
-            return origin_allowed(origin)
+            site = self.headers.get("Sec-Fetch-Site")
+            return origin_allowed(origin) and (
+                fetch_site_allowed(site, origin) if origin else fetch_site_allowed(site)
+            )
 
         def _reject_cross_origin(self) -> bool:
             """Send 403 when the request does not come from the local UI."""
             if self._api_origin_allowed():
                 return False
+            # Windows resets the connection, losing the reply, when a socket is
+            # closed with an unread request body.
+            self._read_json_body()
+            self.send_error(403, "Forbidden")
+            return True
+
+        def _reject_bad_host(self) -> bool:
+            """Send 403 when the Host header names something other than loopback."""
+            if host_allowed(self.headers.get("Host")):
+                return False
+            self._read_json_body()
             self.send_error(403, "Forbidden")
             return True
 
@@ -1035,6 +1239,8 @@ def start_http_server() -> None:
 
         def do_GET(self):
             """Route API requests before delegating static files to the base handler."""
+            if self._reject_bad_host():
+                return
             parsed = urllib.parse.urlparse(self.path)
             if (
                 parsed.path in ("/api/tts", "/api/voices", "/api/config", "/api/status")
@@ -1081,10 +1287,22 @@ def start_http_server() -> None:
                 self._handle_config_request()
                 return
             self.path = parsed.path
+            if not static_path_allowed(parsed.path):
+                self.send_error(404, "Not found")
+                return
             super().do_GET()
+
+        def send_head(self):
+            """Serve only the UI files from the bundle directory."""
+            if not static_path_allowed(urllib.parse.urlparse(self.path).path):
+                self.send_error(404, "Not found")
+                return None
+            return super().send_head()
 
         def do_POST(self):
             """Handle host-audio control endpoints (voice, mute, volume, skip, config)."""
+            if self._reject_bad_host():
+                return
             parsed = urllib.parse.urlparse(self.path)
             if (
                 parsed.path in ("/api/voice", "/api/control", "/api/config")
@@ -1100,6 +1318,7 @@ def start_http_server() -> None:
             if parsed.path == "/api/config":
                 self._handle_config_save()
                 return
+            self._read_json_body()
             self.send_error(404, "Not found")
 
         def _handle_voices_request(self, parsed):
@@ -1137,6 +1356,12 @@ def start_http_server() -> None:
                     "cooldown_seconds": int(COOLDOWN_SECONDS),
                     "close_to_tray": bool(CONFIG.get("close_to_tray", True)),
                     "max_chars": MAX_CHARS,
+                    "announce_first_chatters": speakers.announce,
+                    "announce_template": speakers.announce_template,
+                    "speak_names": speakers.speak_names,
+                    "speak_names_template": speakers.speak_names_template,
+                    "multi_chatter_window_seconds": int(speakers.multi_window),
+                    "session_chatters": speakers.chatters(),
                     "audio_enabled": audio_enabled,
                     "audio": {
                         "enabled": AUDIO_ENABLED_BY_DEFAULT,
@@ -1201,8 +1426,24 @@ def start_http_server() -> None:
             if isinstance(body.get("audio"), dict) and isinstance(existing_audio, dict):
                 merged["audio"] = {**existing_audio, **body["audio"]}
 
+            # The channel name is sent to Twitch in an IRC command: keep it
+            # to a valid login so a pasted "foo\r\nQUIT" cannot inject lines.
+            if "twitch_channel" in merged:
+                raw_channel = str(merged["twitch_channel"])
+                cleaned = safe_channel(raw_channel)
+                if not cleaned:
+                    self.send_error(400, "Invalid value for twitch_channel")
+                    return
+                if cleaned != raw_channel:
+                    app_log(
+                        f"twitch_channel {raw_channel!r} normalised to {cleaned!r}",
+                        level="warn",
+                    )
+                merged["twitch_channel"] = cleaned
+
             # Coerce known numeric fields so a bad value can't wedge the app.
-            for key in ("http_port", "stream_port", "cooldown_seconds", "max_chars"):
+            for key in ("http_port", "stream_port", "cooldown_seconds", "max_chars",
+                        "multi_chatter_window_seconds"):
                 if key in merged:
                     try:
                         merged[key] = int(merged[key])
@@ -1241,6 +1482,7 @@ def start_http_server() -> None:
             }
             COOLDOWN_SECONDS = float(merged.get("cooldown_seconds", COOLDOWN_SECONDS))
             MAX_CHARS = int(merged.get("max_chars", MAX_CHARS))
+            apply_chat_reading(merged)
             merged_audio = merged.get("audio")
             if isinstance(merged_audio, dict):
                 QUEUE_SIZE = max(1, int(merged_audio.get("queue_size", QUEUE_SIZE)))
@@ -1308,6 +1550,9 @@ def start_http_server() -> None:
                 if audio_player is not None:
                     audio_player.skip()
                 app_log("Skipped current message (remote)")
+            elif action == "reset_session":
+                forgotten = speakers.reset()
+                app_log(f"Chat session reset: next message from each of {forgotten} chatters is announced again")
             else:
                 self.send_error(400, f"Unknown action: {action}")
                 return
@@ -1351,14 +1596,15 @@ def start_http_server() -> None:
             self.end_headers()
             self.wfile.write(audio)
 
-    class ThreadedHTTPServer(socketserver.ThreadingTCPServer):
-        allow_reuse_address = True
-        daemon_threads = True
+    return ThreadedHTTPServer((host, port), Handler)
 
+
+def start_http_server() -> None:
+    """Serve static files and the HTTP endpoints for voices and TTS audio."""
     try:
-        with ThreadedHTTPServer(("127.0.0.1", HTTP_PORT), Handler) as httpd:
+        with make_http_server("127.0.0.1", HTTP_PORT, BUNDLE_DIR) as httpd:
             app_log(f"Web interface serving at http://localhost:{HTTP_PORT}")
-            app_log(f"Serving files from {web_root}")
+            app_log(f"Serving files from {BUNDLE_DIR}")
             httpd.serve_forever()
     except OSError as exc:
         app_log(
