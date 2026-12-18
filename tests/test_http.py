@@ -419,6 +419,62 @@ class FetchMetadataTests(HTTPTestBase):
         self.assertEqual(status, 200)
 
 
+class WebUIToggleTests(HTTPTestBase):
+    """The browser page is off by default while host audio works."""
+
+    def setUp(self):
+        patches = [
+            mock.patch.object(app, "WEB_UI_ENABLED", False),
+            mock.patch.object(app, "audio_enabled", True),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_page_is_not_served_when_off(self):
+        for path in ("/", "/index.html", "/styles.css"):
+            with self.subTest(path=path):
+                self.assertEqual(self.request("GET", path)[0], 404)
+                self.assertEqual(self.request("HEAD", path)[0], 404)
+
+    def test_browser_tts_endpoint_is_off_too(self):
+        with mock.patch.object(app, "generate_tts_audio_sync") as synth:
+            status, _, _ = self.request("GET", "/api/tts?text=hello")
+        self.assertEqual(status, 404)
+        synth.assert_not_called()
+
+    def test_api_used_by_the_tray_app_still_works(self):
+        status, _, body = self.request("GET", "/api/config")
+        self.assertEqual(status, 200)
+        data = json.loads(body)
+        self.assertFalse(data["web_ui"])
+        self.assertFalse(data["web_ui_active"])
+        self.assertEqual(self.request("GET", "/api/status")[0], 200)
+
+    def test_page_is_served_when_turned_on(self):
+        with mock.patch.object(app, "WEB_UI_ENABLED", True):
+            self.assertEqual(self.request("GET", "/index.html")[0], 200)
+
+    def test_page_is_served_without_host_audio(self):
+        # The browser is then the only way to hear chat.
+        with mock.patch.object(app, "audio_enabled", False):
+            self.assertEqual(self.request("GET", "/index.html")[0], 200)
+
+    def test_saving_the_option_applies_without_restart(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict("os.environ", {"TWITCHTTS_CONFIG_DIR": tmp}), \
+                mock.patch.object(app, "CONFIG", {"twitch_channel": "chan"}):
+            status, _, _ = self.request(
+                "POST", "/api/config", body=json.dumps({"web_ui": True}),
+                headers={"Content-Type": "application/json"},
+            )
+            self.assertEqual(status, 200)
+            self.assertTrue(app.WEB_UI_ENABLED)
+            self.assertEqual(self.request("GET", "/index.html")[0], 200)
+            saved = json.loads((Path(tmp) / "config.json").read_text(encoding="utf-8"))
+            self.assertTrue(saved["web_ui"])
+
+
 class BundleExposureTests(HTTPTestBase):
     def setUp(self):
         # Simulates the bundle directory holding config and sources next to

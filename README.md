@@ -113,6 +113,7 @@ instead of by hand.
 |---|---|---|
 | `twitch_channel` | `your_channel_name` | Target Twitch channel |
 | `http_port` / `stream_port` | `8080` / `8081` | API / SSE stream ports |
+| `web_ui` | `false` | Serve the browser page at `http://localhost:8080/`. Off by default: the app window does not need it. It is served anyway when host audio is unavailable, since the browser then plays the audio |
 | `tts_voice` | `en-US-JennyNeural` | edge-tts voice |
 | `tts_mode` | `piper` | `piper` (offline neural), `system` (offline SAPI, Windows), `espeak` (offline eSpeak NG, light) or `edge` (cloud) |
 | `tts_fallback` | `true` | When the active engine fails, try the others (Piper -> SAPI -> eSpeak NG -> edge) |
@@ -254,8 +255,9 @@ journalctl --user -u twitchtts -f
 ```
 
 Config is `config.json` next to the sources (auto-created on first run).
-The engine binds to `127.0.0.1` — from another machine, use an SSH tunnel
-and open `http://localhost:8080/index.html`:
+The engine binds to `127.0.0.1` — from another machine, set `"web_ui": true`
+(unless the server has no audio device, where the page is on anyway), use an
+SSH tunnel and open `http://localhost:8080/index.html`:
 
 ```bash
 ssh -L 8080:localhost:8080 -L 8081:localhost:8081 user@server

@@ -107,6 +107,10 @@ QUEUE_SIZE = max(1, int(AUDIO_CONFIG.get("queue_size", 50)))
 audio_state["muted"] = bool(AUDIO_CONFIG.get("muted", False))
 audio_state["volume"] = max(0.0, min(1.0, float(AUDIO_CONFIG.get("volume", 0.8))))
 server_voice = DEFAULT_TTS_VOICE
+# The browser page (index.html) is off unless asked for: the tray app talks
+# to the API directly and does not need it. It is still served when host
+# audio is unavailable, because the page is then the only way to hear chat.
+WEB_UI_ENABLED = bool(CONFIG.get("web_ui", False))
 
 # Chat reading: join announcements and speaker names (see announce.py).
 speakers = announce.SpeakerTracker()
@@ -458,6 +462,11 @@ STATIC_TOP_LEVEL = {"/", "/index.html", "/styles.css", "/favicon.ico"}
 STATIC_PREFIXES = ("/assets/",)
 STATIC_EXTENSIONS = (".html", ".css", ".js", ".svg", ".png", ".jpg", ".jpeg",
                      ".webp", ".gif", ".ico", ".woff", ".woff2")
+
+
+def web_ui_active() -> bool:
+    """Serve the browser page when enabled, or when it is the only audio output."""
+    return WEB_UI_ENABLED or not audio_enabled
 
 
 def static_path_allowed(path: str) -> bool:
@@ -1384,6 +1393,10 @@ def make_http_server(
             ):
                 return
             if parsed.path == "/api/tts":
+                # Only the browser page plays audio from here.
+                if not web_ui_active():
+                    self.send_error(404, "Web interface is turned off")
+                    return
                 self._handle_tts_request(parsed)
                 return
             if parsed.path == "/api/voices":
@@ -1426,12 +1439,18 @@ def make_http_server(
             if not static_path_allowed(parsed.path):
                 self.send_error(404, "Not found")
                 return
+            if not web_ui_active():
+                self.send_error(404, "Web interface is turned off (Options > General)")
+                return
             super().do_GET()
 
         def send_head(self):
             """Serve only the UI files from the bundle directory."""
             if not static_path_allowed(urllib.parse.urlparse(self.path).path):
                 self.send_error(404, "Not found")
+                return None
+            if not web_ui_active():
+                self.send_error(404, "Web interface is turned off (Options > General)")
                 return None
             return super().send_head()
 
@@ -1493,6 +1512,8 @@ def make_http_server(
                     "special_users": sorted(SPECIAL_USERS),
                     "cooldown_seconds": int(COOLDOWN_SECONDS),
                     "close_to_tray": bool(CONFIG.get("close_to_tray", True)),
+                    "web_ui": WEB_UI_ENABLED,
+                    "web_ui_active": web_ui_active(),
                     "max_chars": MAX_CHARS,
                     "announce_first_chatters": speakers.announce,
                     "announce_template": speakers.announce_template,
@@ -1552,6 +1573,7 @@ def make_http_server(
             global ESPEAK_VOICE, ESPEAK_RATE
             global TWITCH_CHANNEL, COMMAND_PREFIX, REQUIRE_PREFIX, SPECIAL_USERS
             global COOLDOWN_SECONDS, MAX_CHARS, QUEUE_SIZE, AUDIO_ENABLED_BY_DEFAULT
+            global WEB_UI_ENABLED
             body = self._read_json_body()
             if not isinstance(body, dict):
                 self.send_error(400, "Invalid config payload")
@@ -1622,6 +1644,7 @@ def make_http_server(
             COOLDOWN_SECONDS = float(merged.get("cooldown_seconds", COOLDOWN_SECONDS))
             MAX_CHARS = int(merged.get("max_chars", MAX_CHARS))
             apply_chat_reading(merged)
+            WEB_UI_ENABLED = bool(merged.get("web_ui", WEB_UI_ENABLED))
             merged_audio = merged.get("audio")
             if isinstance(merged_audio, dict):
                 QUEUE_SIZE = max(1, int(merged_audio.get("queue_size", QUEUE_SIZE)))
@@ -1745,8 +1768,9 @@ def start_http_server() -> None:
     """Serve static files and the HTTP endpoints for voices and TTS audio."""
     try:
         with make_http_server("127.0.0.1", HTTP_PORT, BUNDLE_DIR) as httpd:
-            app_log(f"Web interface serving at http://localhost:{HTTP_PORT}")
-            app_log(f"Serving files from {BUNDLE_DIR}")
+            app_log(f"API serving at http://localhost:{HTTP_PORT}")
+            if WEB_UI_ENABLED:
+                app_log(f"Web interface at http://localhost:{HTTP_PORT}/")
             httpd.serve_forever()
     except OSError as exc:
         app_log(
@@ -1819,11 +1843,18 @@ async def main() -> None:
                 audio_player = player
                 audio_enabled = True
                 speech_queue = queue.Queue(maxsize=QUEUE_SIZE)
-                app_log("Host audio enabled - the browser page is now a remote control")
+                app_log("Host audio enabled")
                 start_console_controls()
                 threading.Thread(
                     target=audio_worker, name="audio-worker", daemon=True
                 ).start()
+
+    if not audio_enabled and not WEB_UI_ENABLED:
+        app_log(
+            f"No host audio: the web interface is on at http://localhost:{HTTP_PORT}/ "
+            "so chat can still be heard in a browser",
+            level="warn",
+        )
 
     power_events.ResumeWatcher(on_system_resume).start()
 

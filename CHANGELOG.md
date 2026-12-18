@@ -18,6 +18,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- The browser page (web interface) is off by default; turn it on in
+  Options > General ("Web interface in a browser", config `web_ui`). The
+  API the app window uses is unchanged. The page is still served when host
+  audio is unavailable, because the browser is then the only audio output.
 - Fallback order is Piper, Windows SAPI, eSpeak NG, edge-tts. A Linux
   install without Piper starts on eSpeak NG instead of the cloud voice.
 - On eSpeak NG the Piper voice is not preloaded for fallback.
