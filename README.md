@@ -164,9 +164,10 @@ robotic, but are clear at chat speed.
 
 - **Linux**: `install_linux.sh` installs it (`apt`, `dnf` or `pacman`), or
   run `sudo apt install espeak-ng` yourself.
-- **Windows**: install the `.msi` from the
-  [eSpeak NG releases](https://github.com/espeak-ng/espeak-ng/releases); the
-  app finds it in `Program Files` and offers it under Engine.
+- **Windows**: the `twitchTTS.exe` release includes eSpeak NG, so it is
+  under Engine with nothing to install. From source, install the `.msi`
+  from the [eSpeak NG releases](https://github.com/espeak-ng/espeak-ng/releases);
+  the app finds it in `Program Files`.
 
 Set a different program path with the `TWITCHTTS_ESPEAK` environment
 variable. Pick a voice in **Options... > Voice**, or type a language code

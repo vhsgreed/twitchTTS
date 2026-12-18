@@ -9,6 +9,10 @@ if exist ".venv\Scripts\python.exe" (
     set "PY=python"
 )
 %PY% -m pip install --upgrade pyinstaller
+REM eSpeak NG ships inside the exe when espeak-ng\espeak-ng.exe (with its
+REM espeak-ng-data folder) is present; the release workflow puts it there.
+set "ESPEAK_DATA="
+if exist "espeak-ng\espeak-ng.exe" set "ESPEAK_DATA=--add-data espeak-ng;espeak-ng"
 %PY% -m PyInstaller --noconfirm --clean --onefile --windowed --name twitchTTS ^
   --add-data "index.html;." ^
   --add-data "styles.css;." ^
@@ -19,6 +23,8 @@ if exist ".venv\Scripts\python.exe" (
   --hidden-import _cffi_backend ^
   --hidden-import pystray._win32 ^
   --hidden-import piper_tts.espeakbridge ^
+  --hidden-import comtypes.client ^
+  %ESPEAK_DATA% ^
   --collect-data piper_tts ^
   --collect-binaries piper_tts ^
   --collect-binaries onnxruntime ^

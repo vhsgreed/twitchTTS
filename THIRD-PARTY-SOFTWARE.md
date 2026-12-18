@@ -19,9 +19,15 @@ accordance with their terms.
 | [NumPy](https://github.com/numpy/numpy) | BSD-3-Clause | Audio arrays in Piper |
 
 [eSpeak NG](https://github.com/espeak-ng/espeak-ng) (**GPL-3.0-or-later**)
-is an optional engine. It is not bundled: the user installs it from their
-package manager or the eSpeak NG installer, and the app runs the separate
-`espeak-ng` program, without linking to it.
+is an optional engine. The app runs the separate `espeak-ng` program,
+without linking to it. On Linux the user installs it from their package
+manager. The Windows exe carries an unmodified copy of the official eSpeak
+NG 1.52.0 Windows build (program, library and voice data) from
+[its release](https://github.com/espeak-ng/espeak-ng/releases/tag/1.52.0);
+its source code is available there under GPL-3.0-or-later.
+
+[comtypes](https://github.com/enthought/comtypes) (MIT) speaks the Windows
+SAPI voices in-process in the Windows build.
 
 Piper voice models are downloaded at runtime, not bundled. Each has its own
 dataset license (see its `MODEL_CARD` on Hugging Face); the default
