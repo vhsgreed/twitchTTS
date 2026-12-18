@@ -227,8 +227,9 @@ apply to host-audio playback only.
 
 ## Building the exe
 
-Run `build.bat` → produces `dist/twitchTTS.exe`. The same binary hosts the
-engine via a hidden `--engine` flag.
+Run `build.bat` → produces `dist/twitchTTS.exe`. The window and the engine
+run in one process; `twitchTTS.exe --engine` runs the engine alone, without
+a window.
 
 ## Linux / headless server
 
@@ -277,6 +278,8 @@ ssh -L 8080:localhost:8080 -L 8081:localhost:8081 user@server
 - `announce.py` — `SpeakerTracker`: first-chatter announcements and speaker names
 - `config.py` — config path resolution (repo dir for source, `%APPDATA%` for exe)
 - `twitchtts_app.py` — tray shell / control window; single-instance guard
+- `engine_host.py` — runs `app.py` on a thread of the window's process;
+  starts, stops and restarts it in place
 
 SSE events: `log`, `voices`, `voice`, `chat`, `now_playing`, `control`.
 API routes (loopback-only): `/api/voices`, `/api/tts`, `/api/config` (GET/POST),
