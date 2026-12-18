@@ -183,8 +183,12 @@ Windows). Only the engine you picked is in memory, and on Piper only one
 voice model. Fallback engines load only when the active engine actually
 fails, and a Piper model loaded that way is unloaded again once the active
 engine works. Switching engines unloads the old one and holds the chat
-queue until the new one is ready; no messages are dropped. edge-tts, once
-used, stays loaded until the app restarts (Python cannot unload it).
+queue until the new one is ready; no messages are dropped. Piper runs in
+its own helper process (`twitchtts-piper`), which ends when you switch
+away, so all of Piper's memory goes back. If that helper ever crashes or
+hangs, that message is spoken by the fallback engine and the next one
+starts a fresh helper. edge-tts, once used, stays loaded until the app
+restarts (Python cannot unload it).
 
 ## Lightweight voice (eSpeak NG)
 

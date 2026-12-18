@@ -110,3 +110,33 @@ class FallbackReleaseTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ShutdownTests(unittest.TestCase):
+    def test_shutdown_frees_a_worker_held_mid_switch_and_ends_piper(self):
+        import queue as queue_mod
+
+        saved = (app.speech_queue, app.audio_player, app.http_server, app.resume_watcher)
+        self.addCleanup(self._restore, saved)
+        app.speech_queue = queue_mod.Queue(maxsize=4)
+        app.audio_player = None
+        app.http_server = app.resume_watcher = None
+        app.speech_queue.put_nowait(("alice", "hi", "v", False))
+        app.engine_ready.clear()
+        with mock.patch.object(app, "generate_tts_audio_sync") as synth:
+            worker = threading.Thread(target=app.audio_worker, daemon=True)
+            worker.start()
+            with mock.patch.object(app.tts_executor, "shutdown"), \
+                    mock.patch.object(piper_engine, "unload_all") as unload:
+                app.shutdown()
+            worker.join(5)
+        self.assertFalse(worker.is_alive())
+        synth.assert_not_called()
+        unload.assert_called_once()
+        self.assertTrue(app.engine_ready.is_set())
+
+    @staticmethod
+    def _restore(saved):
+        app.speech_queue, app.audio_player, app.http_server, app.resume_watcher = saved
+        app.engine_stopping.clear()
+        app.engine_ready.set()

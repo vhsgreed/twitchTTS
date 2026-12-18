@@ -570,6 +570,8 @@ def audio_worker() -> None:
         # Hold the queue while the engine is being switched, so messages
         # are not spoken by a half-loaded engine or dropped.
         engine_ready.wait()
+        if engine_stopping.is_set():
+            return
         # Resolve the voice now, not at enqueue: the engine may have changed
         # while the message waited, and voice names are engine-specific.
         voice = resolve_voice(user)
@@ -753,6 +755,9 @@ def generate_tts_audio_sync(text: str, voice: str) -> bytes:
 # queue until the new engine is loaded.
 engine_ready = threading.Event()
 engine_ready.set()
+# Set by shutdown(): a worker released from engine_ready must not start
+# synthesizing (and so restart the Piper helper) on its way out.
+engine_stopping = threading.Event()
 engine_switch_lock = threading.Lock()
 
 
@@ -1973,6 +1978,7 @@ async def main(argv: list[str] | None = None, console: bool = True) -> None:
     main_loop.set_exception_handler(quiet_connection_errors)
 
     app_log("TTS engine starting...")
+    engine_stopping.clear()  # a restart in the same process
     load_user_voices()
     start_http_server()
     # Only the active engine is loaded. Piper is not preloaded as a
@@ -2070,10 +2076,19 @@ def shutdown() -> None:
             except (queue.Empty, queue.Full):
                 pass
         speech_queue = None
+    # Wake an audio worker held by an engine switch, so it exits instead
+    # of waiting forever.
+    engine_stopping.set()
+    engine_ready.set()
     tts_executor.shutdown(wait=False)
     player, audio_player = audio_player, None
     if player is not None:
         player.shutdown()
+    # End the Piper helper process and the SAPI thread: a restart in the
+    # same process starts them again on demand.
+    piper_engine.unload_all()
+    if sapi_engine.available():
+        sapi_engine.close()
 
 
 if __name__ == "__main__":

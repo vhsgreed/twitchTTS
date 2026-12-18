@@ -27,6 +27,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Piper runs in a helper process (`twitchtts-piper`) that ends when
+  another engine takes over, so switching away gives back all of Piper's
+  memory, not only the voice model (onnxruntime stayed at 45-70 MB). A
+  crash or hang in Piper fails one message, which the fallback speaks, and
+  can no longer take the app down. Quitting or restarting the engine ends
+  the helper.
 - Only the active engine is in memory. edge-tts is imported on first use
   instead of at startup (engine idle on eSpeak NG: 55 -> 45 MB on Linux),
   Piper is no longer preloaded as a fallback, and Piper keeps one voice
