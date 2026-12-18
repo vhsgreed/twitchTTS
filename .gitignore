@@ -13,3 +13,8 @@ build/
 *.spec
 %temp%/
 piper-voices/
+
+# eSpeak NG unpacked by the release workflow to bundle into the exe
+espeak-ng/
+espeak-msi/
+espeak-ng.msi

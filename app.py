@@ -34,6 +34,7 @@ import edge_tts
 import announce
 import espeak_engine
 import piper_engine
+import sapi_engine
 import power_events
 from config import get_config_dir, get_config_path, load_config, save_config
 from emotes import fetch_emote_names
@@ -741,12 +742,38 @@ def _no_window_flags() -> int:
     return 0
 
 
+# Set when in-process SAPI failed once; PowerShell is used from then on.
+sapi_direct_failed = False
+
+
+def _sapi_direct_ok() -> bool:
+    return sapi_engine.available() and not sapi_direct_failed
+
+
+def _sapi_direct_broke(exc: Exception) -> None:
+    global sapi_direct_failed
+    sapi_direct_failed = True
+    app_log(
+        f"Windows voices via COM failed ({_short_error(exc)}); using PowerShell instead",
+        level="warn",
+    )
+
+
 def list_system_voices() -> list[dict]:
-    """Enumerate Windows SAPI voices via PowerShell (cached). Offline mode."""
+    """Enumerate Windows SAPI voices (cached). Offline mode."""
     global system_voices_cache
     with system_voices_lock:
         if system_voices_cache is not None:
             return system_voices_cache
+    if _sapi_direct_ok():
+        try:
+            result = sapi_engine.list_voices()
+        except Exception as exc:  # noqa: BLE001 - fall back to PowerShell
+            _sapi_direct_broke(exc)
+        else:
+            with system_voices_lock:
+                system_voices_cache = result
+            return result
     script = (
         "Add-Type -AssemblyName System.Speech; "
         "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
@@ -785,7 +812,22 @@ def list_system_voices() -> list[dict]:
 
 
 def generate_system_tts(text: str, voice: str) -> bytes:
-    """Synthesize speech with Windows SAPI and return WAV bytes (offline)."""
+    """Synthesize speech with Windows SAPI and return WAV bytes (offline).
+
+    In-process through COM when comtypes is there; otherwise, or after COM
+    failed once, through a PowerShell process per message.
+    """
+    if _sapi_direct_ok():
+        try:
+            return sapi_engine.synthesize(text, voice)
+        except Exception as exc:  # noqa: BLE001
+            if "not installed" in str(exc):
+                raise  # a missing voice is not a COM failure
+            _sapi_direct_broke(exc)
+    return _generate_system_tts_powershell(text, voice)
+
+
+def _generate_system_tts_powershell(text: str, voice: str) -> bytes:
     # Args are embedded base64-encoded: -Command joins trailing args with
     # spaces into the script text, so passing them as args breaks parsing.
     text_b64 = base64.b64encode(text.encode("utf-8")).decode("ascii")
@@ -1481,6 +1523,8 @@ def make_http_server(
                     "tts_voice": server_voice,
                     "active_voice": current_voice(),
                     "system_voice": SYSTEM_VOICE,
+                    # How Windows voices are spoken: in-process or PowerShell.
+                    "system_backend": "com" if _sapi_direct_ok() else "powershell",
                     "espeak_voice": ESPEAK_VOICE,
                     "espeak_rate": ESPEAK_RATE,
                     "tts_mode": TTS_MODE,

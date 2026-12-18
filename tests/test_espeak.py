@@ -93,3 +93,23 @@ class RealEspeakTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BundledCopyTests(unittest.TestCase):
+    def test_bundled_copy_gets_its_data_path(self):
+        import os
+        import tempfile
+
+        root = tempfile.mkdtemp()
+        folder = os.path.join(root, "espeak-ng")
+        os.makedirs(os.path.join(folder, "espeak-ng-data"))
+        exe = os.path.join(folder, "espeak-ng.exe")
+        open(exe, "wb").close()
+        with mock.patch.object(espeak_engine, "_bundled_dir", return_value=folder):
+            self.assertEqual(espeak_engine._command(exe), [exe, f"--path={folder}"])
+        with mock.patch.object(espeak_engine, "_bundled_dir", return_value=None):
+            self.assertEqual(espeak_engine._command(exe), [exe])
+
+    def test_no_bundled_copy_off_windows(self):
+        with mock.patch.object(espeak_engine.os, "name", "posix"):
+            self.assertIsNone(espeak_engine._bundled_dir())
