@@ -9,6 +9,10 @@ import piper_engine
 
 class LoadedVoiceLimitTests(unittest.TestCase):
     def setUp(self):
+        # The in-process model cache, as used inside the Piper helper.
+        patch = mock.patch.object(piper_engine, "USE_WORKER_PROCESS", False)
+        patch.start()
+        self.addCleanup(patch.stop)
         self.saved = dict(piper_engine._loaded)
         piper_engine._loaded.clear()
         self.addCleanup(self._restore)

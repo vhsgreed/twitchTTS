@@ -36,7 +36,7 @@ import espeak_engine
 from config import get_config_path, load_config
 from engine_host import EngineHost
 
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 # Main window title. The Windows single-instance guard finds the running
 # window by this exact string, so keep both uses on this constant.
 WINDOW_TITLE = f"Twitch TTS Engine v{VERSION}"
@@ -1211,6 +1211,13 @@ def _run_engine_only() -> None:
 
 
 def main() -> None:
+    if "--piper-worker" in sys.argv:
+        # Piper's helper process (see piper_engine): frozen builds re-run
+        # this executable for it, as for the engine.
+        import piper_engine
+
+        piper_engine.worker_main()
+        return
     if "--engine" in sys.argv:
         _run_engine_only()
         return
