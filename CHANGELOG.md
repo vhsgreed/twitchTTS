@@ -6,6 +6,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- The engine recovers by itself after Windows sleep, hibernate, Modern
+  Standby or a locked session, instead of staying silent until restarted:
+  - Twitch chat: a link that has gone quiet is checked with a PING after
+    60 seconds and reopened when Twitch does not answer within 15 seconds
+    (a half-open socket after sleep never reported an error). Connecting
+    times out after 15 seconds.
+  - On wake-up (a jump in the wall clock, or Windows' resume message) the
+    chat connection is reopened at once; on unlock it is checked with a
+    PING.
+  - Audio: a clip still "playing" 3 seconds past its length means the
+    audio device was lost; the mixer is reopened and the clip played
+    again. The device is also reopened after every wake-up and unlock, and
+    queued messages wait while no device is available.
+
 ## [0.4.0] - 2026-12-16
 
 ### Added
