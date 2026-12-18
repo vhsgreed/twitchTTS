@@ -1,12 +1,41 @@
-# Twitch TTS Engine
+# Twitch TTS: free text-to-speech for Twitch chat
 
-Reads Twitch chat aloud. Anonymous IRC connection, no API keys, runs in the
-tray, plays through your speakers — made for stream overlays and local
-monitoring.
+**Twitch TTS reads your Twitch chat out loud.** It is a free, open-source
+desktop app for Windows and Linux: type your channel name, and every chat
+message (or only `!tts` messages) is spoken through your speakers, so OBS or
+Streamlabs picks it up with your desktop audio. It needs no Twitch login, no
+API key and no account, and its default voices run offline on your own PC.
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
 ![Version](https://img.shields.io/badge/version-0.4.0-green)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-important)
+
+**[Download twitchTTS.exe for Windows](https://github.com/vhsgreed/twitchTTS/releases/latest/download/twitchTTS.exe)**
+· [All releases](https://github.com/vhsgreed/twitchTTS/releases)
+· [Linux install](#linux)
+
+## How to add text-to-speech to your Twitch stream
+
+1. **Download** [`twitchTTS.exe`](https://github.com/vhsgreed/twitchTTS/releases/latest/download/twitchTTS.exe)
+   (Windows) and run it. Nothing to install. On Linux, run
+   [`./install_linux.sh`](#linux).
+2. **Set your channel.** Open **Options...**, type your Twitch channel name
+   under General, and click **Save & Restart**. The app joins your chat
+   anonymously, so you never log in or create a Twitch developer app.
+3. **Pick who gets read.** By default, viewers trigger speech with
+   `!tts hello stream`. To read every chat message, untick **Require
+   command prefix** under Options... > General.
+4. **Pick a voice.** Choose an engine and voice in the main window: natural
+   offline voices (Piper), Windows' built-in voices, a light robotic voice
+   (eSpeak NG), or Microsoft's cloud voices. Viewers can choose their own
+   with `!voice <name>`.
+5. **Put it on stream.** The speech plays through your default speakers, so
+   it is in your stream as soon as OBS Studio or Streamlabs
+   captures desktop audio. To control its volume separately, use OBS's
+   *Application Audio Capture* source on `twitchTTS.exe`.
+
+The app minimizes to the tray and keeps reading chat. Mute or skip a
+message from the window or the tray icon.
 
 ## Features
 
@@ -48,7 +77,7 @@ are spoken with the built-in Windows voice.
 
 ### Linux
 
-Run `./install_linux.sh`, then open **Twitch TTS** from the app menu. On a
+Clone the repository, run `./install_linux.sh`, then open **Twitch TTS** from the app menu. On a
 machine with little memory, run `./install_linux.sh --light` to skip Piper
 and speak with eSpeak NG only. See
 [Linux / headless server](#linux--headless-server).
@@ -122,6 +151,7 @@ instead of by hand.
 | `espeak_rate` | `175` | eSpeak NG speed in words per minute (80-450) |
 | `piper_auto_download` | `true` | Download the Piper voice (~60 MB) on first run |
 | `command_prefix` | `!tts` | Prefix for speech-eligible messages |
+| `require_prefix` | `true` | `false` reads every chat message, prefix or not |
 | `special_users` | `[]` | Users who speak without prefix and bypass cooldown |
 | `cooldown_seconds` | `3` | Per-user cooldown between messages |
 | `max_chars` | `200` | Max accepted message length |
@@ -265,6 +295,44 @@ and open `http://localhost:8080/index.html`:
 ```bash
 ssh -L 8080:localhost:8080 -L 8081:localhost:8081 user@server
 ```
+
+## FAQ
+
+**How do I make Twitch chat talk / read messages out loud?**
+Run Twitch TTS, set your channel name in Options, and chat messages that
+start with `!tts` are spoken through your speakers (or every message, with
+**Require command prefix** off). See
+[How to add text-to-speech to your Twitch stream](#how-to-add-text-to-speech-to-your-twitch-stream).
+
+**Is it free? Do I need a Twitch API key or to log in?**
+It is free and open source (MIT). It connects to Twitch chat anonymously
+as a read-only guest, so there is no login, OAuth token, API key or bot
+account.
+
+**Does it work with OBS Studio and Streamlabs?**
+Yes. The voice plays on your PC's speakers, which OBS and Streamlabs
+capture with desktop audio. No browser source or plugin is needed.
+
+**Does it work offline? Is chat sent to a cloud service?**
+The default Piper voices, Windows voices and eSpeak NG run entirely on your
+PC. Only the optional Neural (edge-tts) engine sends text to Microsoft; turn
+`tts_fallback` off to make sure it is never used.
+
+**Can viewers pick their own voice?**
+Yes: `!voice <name>` sets a personal voice that is remembered across
+streams, `!voice reset` clears it.
+
+**Does it read emotes, emoji and links?**
+No. Twitch, BTTV, FFZ and 7TV emotes, emoji and URLs are removed before
+speaking, and messages are capped in length, with a per-user cooldown.
+
+**Does it work on Linux or a server?**
+Yes: a tray app on Linux desktops, or a headless service with a browser UI.
+See [Linux](#linux).
+
+**Can I use it for a Twitch channel I do not own?**
+Yes, it reads any public channel's chat, for example to listen to chat
+while away from the screen.
 
 ## Architecture
 
