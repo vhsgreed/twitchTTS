@@ -13,11 +13,14 @@ monitoring.
 - **Anonymous Twitch IRC** — no Twitch developer account or tokens needed
 - **Local engines first** — offline neural voices via
   [Piper](https://github.com/OHF-Voice/piper1-gpl) (default, Windows and
-  Linux) and the built-in Windows SAPI voices. Cloud neural voices via
+  Linux), the built-in Windows SAPI voices, and
+  [eSpeak NG](https://github.com/espeak-ng/espeak-ng), a classic
+  lightweight voice for Linux and low-memory machines. Cloud neural voices via
   [edge-tts](https://github.com/rany2/edge-tts) are optional; switch live
   in the app
 - **Automatic fallback** — when an engine fails, the message is spoken with
-  the next one (Piper, then Windows SAPI, then edge-tts) instead of dropped
+  the next one (Piper, then Windows SAPI, then eSpeak NG, then edge-tts)
+  instead of dropped
 - **Desktop app (Windows, Linux)** — control panel with mute/skip, voice + engine selector,
   volume, now-playing, live log, and an Options page for configuration
 - **Minimizable** to tray!
@@ -45,7 +48,9 @@ are spoken with the built-in Windows voice.
 
 ### Linux
 
-Run `./install_linux.sh`, then open **Twitch TTS** from the app menu. See
+Run `./install_linux.sh`, then open **Twitch TTS** from the app menu. On a
+machine with little memory, run `./install_linux.sh --light` to skip Piper
+and speak with eSpeak NG only. See
 [Linux / headless server](#linux--headless-server).
 
 ### From source
@@ -77,7 +82,7 @@ your channel in `config.json` (auto-created from `config.example.json`):
 |---|---|
 | **Mute / Skip** | Mute host audio / skip the current message |
 | **Voice** | Select the active voice (neural or system) |
-| **Engine** | Switch between Piper (offline), System (SAPI, offline, Windows) and Neural (edge-tts, cloud) |
+| **Engine** | Switch between Piper (offline), System (SAPI, offline, Windows), eSpeak NG (offline, light) and Neural (edge-tts, cloud) |
 | **Volume** | Vertical slider; adjusts host playback volume |
 | **Now Playing** | Current message + queue depth |
 | **Engine Log** | Real-time status |
@@ -109,10 +114,12 @@ instead of by hand.
 | `twitch_channel` | `your_channel_name` | Target Twitch channel |
 | `http_port` / `stream_port` | `8080` / `8081` | API / SSE stream ports |
 | `tts_voice` | `en-US-JennyNeural` | edge-tts voice |
-| `tts_mode` | `piper` | `piper` (offline neural), `system` (offline SAPI, Windows) or `edge` (cloud) |
-| `tts_fallback` | `true` | When the active engine fails, try the others (Piper -> SAPI -> edge) |
+| `tts_mode` | `piper` | `piper` (offline neural), `system` (offline SAPI, Windows), `espeak` (offline eSpeak NG, light) or `edge` (cloud) |
+| `tts_fallback` | `true` | When the active engine fails, try the others (Piper -> SAPI -> eSpeak NG -> edge) |
 | `piper_voice` | `en_US-joe-medium` | Piper voice; any name from the [voice list](https://huggingface.co/rhasspy/piper-voices) |
 | `system_voice` | `""` | Windows SAPI voice; empty = Windows default |
+| `espeak_voice` | `en-us` | eSpeak NG voice: a language code (`en-gb`, `de`, ...), optionally with a variant (`en-us+f3`) |
+| `espeak_rate` | `175` | eSpeak NG speed in words per minute (80-450) |
 | `piper_auto_download` | `true` | Download the Piper voice (~60 MB) on first run |
 | `command_prefix` | `!tts` | Prefix for speech-eligible messages |
 | `special_users` | `[]` | Users who speak without prefix and bypass cooldown |
@@ -132,6 +139,7 @@ instead of by hand.
 |---|---|---|
 | **Piper** (default) | On your PC, offline | Natural-sounding voices without a cloud service |
 | **System** (Windows SAPI) | On your PC, offline | Low-memory PCs: no voice model to load |
+| **eSpeak NG** | On your PC, offline | Linux and low-memory PCs: a classic, robotic-sounding voice that needs a few MB of RAM only while speaking |
 | **Neural** (edge-tts) | Microsoft's cloud | The widest choice of voices and languages |
 
 edge-tts relies on an unofficial Microsoft endpoint that can change without
@@ -139,8 +147,30 @@ notice, which is why the local engines come first. It sends the message
 text to Microsoft. With `tts_fallback` on, that also happens when every
 local engine fails; turn it off to stay fully offline.
 
-On a low-memory PC, pick **System** and turn `tts_fallback` off: with
-fallback on, the Piper voice is loaded as well so it is ready if needed.
+On a low-memory PC, pick **System** (Windows) or **eSpeak NG** (Linux or
+Windows). On eSpeak NG the Piper voice is never preloaded, even with
+fallback on: it loads only if eSpeak itself fails. On **System**, turn
+`tts_fallback` off, or the Piper voice is loaded as well so it is ready if
+needed.
+
+## Lightweight voice (eSpeak NG)
+
+[eSpeak NG](https://github.com/espeak-ng/espeak-ng) is a free, open-source
+(GPL-3.0) formant synthesizer: it computes speech from rules instead of
+running a neural model, so there is nothing to download or keep in memory.
+Each message starts a short-lived `espeak-ng` process of a few MB that
+exits when the audio is ready. It speaks over 100 languages; voices sound
+robotic, but are clear at chat speed.
+
+- **Linux**: `install_linux.sh` installs it (`apt`, `dnf` or `pacman`), or
+  run `sudo apt install espeak-ng` yourself.
+- **Windows**: install the `.msi` from the
+  [eSpeak NG releases](https://github.com/espeak-ng/espeak-ng/releases); the
+  app finds it in `Program Files` and offers it under Engine.
+
+Set a different program path with the `TWITCHTTS_ESPEAK` environment
+variable. Pick a voice in **Options... > Voice**, or type a language code
+with a variant, such as `en-us+f3` (a female variant), into the Voice box.
 
 Updating keeps the engine already set in your `config.json`.
 
@@ -201,8 +231,8 @@ engine via a hidden `--engine` flag.
 The app runs on Linux: the full tray app on desktop (needs an X display or
 XWayland, python3-tk, and python3-gi for the tray right-click menu; left click
 opens the window, right click shows Open/Mute/About/Exit as on Windows), or a headless engine service on servers.
-Windows-only bits: SAPI system voices (the engine uses Piper instead and
-the mode selector hides "System (offline)") and host-audio playback on
+Windows-only bits: SAPI system voices (the engine uses Piper or eSpeak NG
+instead and the mode selector hides "System (offline)") and host-audio playback on
 headless machines (audio plays in the browser UI instead).
 
 ```bash
@@ -210,6 +240,8 @@ headless machines (audio plays in the browser UI instead).
 # launcher to the app menu (pin it to the dock); on a headless box it sets
 # up a systemd user service instead (Ubuntu/Debian-ish):
 ./install_linux.sh
+# low-memory machine: eSpeak NG only, no Piper/onnxruntime
+./install_linux.sh --light
 
 # desktop: open "Twitch TTS" from the app menu, or from a terminal:
 ~/.local/share/twitchtts/venv/bin/python twitchtts_app.py
@@ -237,6 +269,7 @@ ssh -L 8080:localhost:8080 -L 8081:localhost:8081 user@server
   volume/mute, and 5 ms fade in/out
 - `emotes.py` / `sanitize.py` — BTTV/FFZ/7TV emote loading and text cleaning
 - `piper_engine.py` — optional Piper engine: voice download, loading, WAV synthesis
+- `espeak_engine.py` — optional eSpeak NG engine: calls the `espeak-ng` program for WAV
 - `announce.py` — `SpeakerTracker`: first-chatter announcements and speaker names
 - `config.py` — config path resolution (repo dir for source, `%APPDATA%` for exe)
 - `twitchtts_app.py` — tray shell / control window; single-instance guard

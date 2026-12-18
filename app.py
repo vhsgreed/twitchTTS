@@ -32,6 +32,7 @@ from pathlib import Path
 import edge_tts
 
 import announce
+import espeak_engine
 import piper_engine
 import power_events
 from config import get_config_dir, get_config_path, load_config, save_config
@@ -124,10 +125,16 @@ def apply_chat_reading(cfg: dict) -> None:
 apply_chat_reading(CONFIG)
 
 # TTS engine mode: "piper" (offline neural, needs the piper-tts package),
-# "system" (Windows SAPI, offline) or "edge" (cloud neural). Local engines
-# come first: this is also the fallback order.
-TTS_MODES = ("piper", "system", "edge")
-ENGINE_NAMES = {"edge": "edge-tts", "piper": "Piper", "system": "Windows SAPI"}
+# "system" (Windows SAPI, offline), "espeak" (eSpeak NG, offline, classic
+# low-RAM voice for Linux and small machines) or "edge" (cloud neural).
+# Local engines come first: this is also the fallback order.
+TTS_MODES = ("piper", "system", "espeak", "edge")
+ENGINE_NAMES = {
+    "edge": "edge-tts",
+    "piper": "Piper",
+    "system": "Windows SAPI",
+    "espeak": "eSpeak NG",
+}
 
 
 def mode_unsupported(mode: str) -> str | None:
@@ -138,6 +145,8 @@ def mode_unsupported(mode: str) -> str | None:
         return "System TTS mode is Windows-only"
     if mode == "piper" and not piper_engine.available():
         return "Piper TTS is not installed (pip install piper-tts)"
+    if mode == "espeak" and not espeak_engine.available():
+        return "eSpeak NG is not installed (sudo apt install espeak-ng)"
     return None
 
 
@@ -153,11 +162,22 @@ if mode_unsupported(TTS_MODE):
     )
     TTS_MODE = _usable
 # When the active engine fails, try the other available engines in
-# TTS_MODES order (Piper -> SAPI -> edge) instead of dropping the message.
+# TTS_MODES order (Piper -> SAPI -> eSpeak -> edge) instead of dropping the message.
 TTS_FALLBACK = bool(CONFIG.get("tts_fallback", True))
 PIPER_VOICE = str(CONFIG.get("piper_voice") or piper_engine.DEFAULT_VOICE)
 # SAPI voice name; empty means the Windows default voice.
 SYSTEM_VOICE = str(CONFIG.get("system_voice") or "")
+ESPEAK_VOICE = str(CONFIG.get("espeak_voice") or espeak_engine.DEFAULT_VOICE)
+
+
+def _espeak_rate(cfg: dict) -> int:
+    try:
+        return int(cfg.get("espeak_rate", espeak_engine.DEFAULT_RATE))
+    except (TypeError, ValueError):
+        return espeak_engine.DEFAULT_RATE
+
+
+ESPEAK_RATE = _espeak_rate(CONFIG)
 PIPER_AUTO_DOWNLOAD = bool(CONFIG.get("piper_auto_download", True))
 # After an edge-tts failure, skip it for this long so every queued message
 # does not wait on a dead service before falling back.
@@ -189,12 +209,15 @@ irc_link: dict = {"writer": None, "last_rx": 0.0, "ping_sent_at": None}
 
 # Each engine keeps its own voice: names are engine-specific, so switching
 # engine must never carry an edge-tts name into Piper or SAPI (or back).
-# server_voice is the edge-tts voice; PIPER_VOICE and SYSTEM_VOICE the others.
+# server_voice is the edge-tts voice; PIPER_VOICE, SYSTEM_VOICE and
+# ESPEAK_VOICE the others.
 def voice_for(mode: str) -> str:
     if mode == "piper":
         return PIPER_VOICE
     if mode == "system":
         return SYSTEM_VOICE
+    if mode == "espeak":
+        return ESPEAK_VOICE
     return server_voice
 
 
@@ -204,13 +227,15 @@ def current_voice() -> str:
 
 
 def set_voice_for(mode: str, voice: str) -> None:
-    global server_voice, PIPER_VOICE, SYSTEM_VOICE
+    global server_voice, PIPER_VOICE, SYSTEM_VOICE, ESPEAK_VOICE
     if mode == "piper":
         if voice != PIPER_VOICE:
             PIPER_VOICE = voice
             threading.Thread(target=prepare_piper, name="piper-prepare", daemon=True).start()
     elif mode == "system":
         SYSTEM_VOICE = voice
+    elif mode == "espeak":
+        ESPEAK_VOICE = voice
     else:
         server_voice = voice
 
@@ -621,8 +646,16 @@ def generate_piper_tts(text: str, voice: str) -> bytes:
     return piper_engine.synthesize(text, name)
 
 
+def generate_espeak_tts(text: str, voice: str) -> bytes:
+    """Synthesize WAV bytes with eSpeak NG (offline, no model in RAM)."""
+    return espeak_engine.synthesize(
+        text, espeak_engine.resolve(voice, ESPEAK_VOICE), ESPEAK_RATE
+    )
+
+
 TTS_ENGINES = {
     "edge": lambda text, voice: asyncio.run(generate_edge_tts(text, voice)),
+    "espeak": lambda text, voice: generate_espeak_tts(text, voice),
     "piper": lambda text, voice: generate_piper_tts(text, voice),
     "system": lambda text, voice: generate_system_tts(text, voice),
 }
@@ -645,7 +678,7 @@ def _short_error(exc: Exception) -> str:
 def generate_tts_audio_sync(text: str, voice: str) -> bytes:
     """Synthesize with the active engine, falling back down the chain.
 
-    Returns MP3 (edge) or WAV (Piper, SAPI) bytes; the player and the
+    Returns MP3 (edge) or WAV (Piper, SAPI, eSpeak) bytes; the player and the
     browser both accept either.
     """
     global edge_down_until
@@ -787,6 +820,8 @@ def get_voices_for(mode: str) -> list[dict]:
         return list_system_voices() if os.name == "nt" else []
     if mode == "piper":
         return piper_engine.list_voices()
+    if mode == "espeak":
+        return espeak_engine.list_voices() if espeak_engine.available() else []
     return get_cached_voices()
 
 
@@ -1423,7 +1458,7 @@ def make_http_server(
             self.send_error(404, "Not found")
 
         def _handle_voices_request(self, parsed):
-            """Voice list as JSON: the active engine's, or ?mode=edge|piper|system."""
+            """Voice list as JSON: the active engine's, or ?mode=edge|piper|system|espeak."""
             mode = urllib.parse.parse_qs(parsed.query).get("mode", [TTS_MODE])[0].lower()
             if mode not in TTS_MODES:
                 self.send_error(400, f"Unknown TTS mode: {mode}")
@@ -1446,6 +1481,8 @@ def make_http_server(
                     "tts_voice": server_voice,
                     "active_voice": current_voice(),
                     "system_voice": SYSTEM_VOICE,
+                    "espeak_voice": ESPEAK_VOICE,
+                    "espeak_rate": ESPEAK_RATE,
                     "tts_mode": TTS_MODE,
                     "tts_modes": [m for m in TTS_MODES if mode_unsupported(m) is None],
                     "tts_fallback": TTS_FALLBACK,
@@ -1512,6 +1549,7 @@ def make_http_server(
         def _handle_config_save(self):
             """Persist configuration and apply the runtime-only parts immediately."""
             global CONFIG, server_voice, TTS_MODE, TTS_FALLBACK, PIPER_VOICE, SYSTEM_VOICE
+            global ESPEAK_VOICE, ESPEAK_RATE
             global TWITCH_CHANNEL, COMMAND_PREFIX, REQUIRE_PREFIX, SPECIAL_USERS
             global COOLDOWN_SECONDS, MAX_CHARS, QUEUE_SIZE, AUDIO_ENABLED_BY_DEFAULT
             body = self._read_json_body()
@@ -1595,6 +1633,9 @@ def make_http_server(
                 server_voice = merged["tts_voice"].strip()
             if isinstance(merged.get("system_voice"), str):
                 SYSTEM_VOICE = merged["system_voice"].strip()
+            if isinstance(merged.get("espeak_voice"), str) and merged["espeak_voice"].strip():
+                ESPEAK_VOICE = merged["espeak_voice"].strip()
+            ESPEAK_RATE = _espeak_rate(merged)
             new_piper_voice = str(merged.get("piper_voice") or PIPER_VOICE).strip()
             if new_piper_voice != PIPER_VOICE:
                 set_voice_for("piper", new_piper_voice)
@@ -1688,7 +1729,7 @@ def make_http_server(
                 return
 
             self.send_response(200)
-            # Piper and SAPI return WAV, edge-tts MP3.
+            # Piper, SAPI and eSpeak return WAV, edge-tts MP3.
             mime = "audio/wav" if audio[:4] == b"RIFF" else "audio/mpeg"
             self.send_header("Content-Type", mime)
             self.send_header("Content-Length", str(len(audio)))
@@ -1738,7 +1779,10 @@ async def main() -> None:
     app_log("TTS engine starting...")
     load_user_voices()
     threading.Thread(target=start_http_server, daemon=True).start()
-    if TTS_MODE == "piper" or TTS_FALLBACK:
+    # On eSpeak (the low-RAM choice) Piper is not preloaded: it would hold
+    # its voice model in memory for a fallback that may never happen. It
+    # still loads on demand if eSpeak ever fails.
+    if TTS_MODE == "piper" or (TTS_FALLBACK and TTS_MODE != "espeak"):
         threading.Thread(target=prepare_piper, name="piper-prepare", daemon=True).start()
     await load_third_party_emotes()
 
