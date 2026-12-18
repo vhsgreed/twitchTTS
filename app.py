@@ -232,7 +232,10 @@ def set_voice_for(mode: str, voice: str) -> None:
     if mode == "piper":
         if voice != PIPER_VOICE:
             PIPER_VOICE = voice
-            threading.Thread(target=prepare_piper, name="piper-prepare", daemon=True).start()
+            # Picked by the user: download it even with auto-download off.
+            threading.Thread(
+                target=prepare_piper, kwargs={"download": True}, name="piper-prepare", daemon=True
+            ).start()
     elif mode == "system":
         SYSTEM_VOICE = voice
     elif mode == "espeak":
@@ -707,13 +710,17 @@ def generate_tts_audio_sync(text: str, voice: str) -> bytes:
     raise RuntimeError("; ".join(failures) or "no TTS engine available")
 
 
-def prepare_piper() -> None:
-    """Download (if allowed) and load the Piper voice so fallback is instant."""
+def prepare_piper(download: bool = False) -> None:
+    """Download (if allowed) and load the Piper voice so fallback is instant.
+
+    ``download``: the user picked this voice, so fetch it even when
+    ``piper_auto_download`` (meant for the first-run default) is off.
+    """
     if not piper_engine.available():
         return
     try:
         name = piper_engine.resolve(PIPER_VOICE, PIPER_VOICE)
-        if name != PIPER_VOICE and PIPER_AUTO_DOWNLOAD:
+        if name != PIPER_VOICE and (PIPER_AUTO_DOWNLOAD or download):
             piper_engine.ensure_voice(PIPER_VOICE, log=app_log)
             name = PIPER_VOICE
         if name is None:
@@ -1421,7 +1428,8 @@ def make_http_server(
                 return
             parsed = urllib.parse.urlparse(self.path)
             if (
-                parsed.path in ("/api/tts", "/api/voices", "/api/config", "/api/status")
+                parsed.path
+                in ("/api/tts", "/api/voices", "/api/piper/catalog", "/api/config", "/api/status")
                 and self._reject_cross_origin()
             ):
                 return
@@ -1430,6 +1438,14 @@ def make_http_server(
                 return
             if parsed.path == "/api/voices":
                 self._handle_voices_request(parsed)
+                return
+            if parsed.path == "/api/piper/catalog":
+                # Every downloadable Piper voice, for the Options picker.
+                try:
+                    self._send_json(piper_engine.catalog(log=app_log))
+                except Exception as exc:  # noqa: BLE001
+                    app_log(f"Failed to list Piper voices: {exc}", level="error")
+                    self.send_error(500, "Failed to list Piper voices")
                 return
             if parsed.path == "/api/status":
                 now = time.time()

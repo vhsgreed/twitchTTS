@@ -180,10 +180,13 @@ Updating keeps the engine already set in your `config.json`.
 Piper runs on the CPU (about 0.15 s for a 100-character message on a
 laptop-class CPU) and needs no internet once its voice is downloaded. The
 first start downloads `piper_voice` (~60 MB) into `piper-voices/` next to
-`config.json`. To change voice, pick a name from the
-[voice list](https://huggingface.co/rhasspy/piper-voices) and enter it under
-**Options...**: set Engine to Piper, then type the name under Voice; it
-downloads on save.
+`config.json`. To change voice, open **Options... > Voice**, set Engine to
+Piper, pick a **Voice quality** (Extra low, Low, Medium, High; each shows
+how many voices it has), then a voice: the list shows each model's size and
+which ones are installed. The voice downloads when you save. Smaller
+qualities sound rougher but load faster and use less memory. You can still
+type any name from the
+[voice list](https://huggingface.co/rhasspy/piper-voices).
 
 Voices carry their own dataset licenses. The default, `en_US-joe-medium`, is
 CC0. Some voices (for example `ryan`, `hfc_*`) are CC BY-NC-SA, i.e. not for
