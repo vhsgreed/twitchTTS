@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-18
+
 ### Added
 
 - Piper voice picker: Options > Voice has a "Voice quality" menu (Extra low,

@@ -429,10 +429,12 @@ def worker_main() -> None:
     set_process_name("twitchtts-piper")
     # Replies go to the original stdout; anything a library prints goes to
     # stderr instead of corrupting them.
+    # File descriptors, not sys.stdin/sys.stdout: a windowed (no console)
+    # exe may leave those as None even though the pipes are there.
     out = os.fdopen(os.dup(1), "wb")
     os.dup2(2, 1)
     sys.stdout = sys.stderr
-    stdin = sys.stdin.buffer
+    stdin = os.fdopen(0, "rb", closefd=False)
     while True:
         line = stdin.readline()
         if not line:

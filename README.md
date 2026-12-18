@@ -7,7 +7,7 @@ Streamlabs picks it up with your desktop audio. It needs no Twitch login, no
 API key and no account, and its default voices run offline on your own PC.
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-blue)
-![Version](https://img.shields.io/badge/version-0.4.0-green)
+![Version](https://img.shields.io/badge/version-0.5.0-green)
 ![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux-important)
 
 **[Download twitchTTS.exe for Windows](https://github.com/vhsgreed/twitchTTS/releases/latest/download/twitchTTS.exe)**

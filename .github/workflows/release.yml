@@ -62,6 +62,9 @@ jobs:
             if ($cfg.piper_voices -contains $cfg.piper_voice) { break }
           }
           try {
+            # The test speaks through /api/tts, which the browser page uses;
+            # it is off by default when the runner has an audio device.
+            Invoke-RestMethod -Method Post "$api/api/config" -ContentType "application/json" -Body '{"web_ui":true}' | Out-Null
             if ($cfg.tts_modes -notcontains "piper") { throw "Piper missing from the exe (tts_modes: $($cfg.tts_modes))" }
             if ($cfg.piper_voices -notcontains $cfg.piper_voice) { throw "Piper voice $($cfg.piper_voice) never installed" }
             Invoke-RestMethod -Method Post "$api/api/voice" -ContentType "application/json" -Body '{"mode":"piper"}' | Out-Null
