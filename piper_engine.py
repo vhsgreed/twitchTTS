@@ -15,6 +15,7 @@ import json
 import os
 import re
 import threading
+import time
 import urllib.request
 import wave
 from pathlib import Path
@@ -33,6 +34,12 @@ _VOICE_RE = re.compile(
     r"^(?P<family>[a-z]{2,3})_(?P<region>[A-Z]{2})-(?P<name>[A-Za-z0-9_]+)-"
     r"(?P<quality>x_low|low|medium|high)$"
 )
+
+# The list of every published voice, with sizes (rhasspy/piper-voices).
+_CATALOG_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/main/voices.json?download=true"
+CATALOG_MAX_AGE = 24 * 3600  # refetch the list at most once a day
+QUALITIES = ("x_low", "low", "medium", "high")  # smallest model first
+_catalog_lock = threading.Lock()
 
 _loaded: dict[str, object] = {}  # insertion order = least recently used first
 # Each loaded voice holds 60-120 MB. Viewers can switch voices with !voice,
@@ -97,6 +104,85 @@ def resolve(voice: str | None, preferred: str = DEFAULT_VOICE) -> str | None:
     return installed[0] if installed else None
 
 
+def parse_catalog(data: dict, installed: set[str] | None = None) -> list[dict]:
+    """voices.json from piper-voices to a list of downloadable voices.
+
+    Each entry: name, locale (en-US), quality, size_mb (the .onnx model),
+    installed and a label. Names that ``ensure_voice`` cannot fetch are
+    skipped. Sorted by quality (smallest first), then name.
+    """
+    installed = installed or set()
+    voices = []
+    for key, info in (data or {}).items():
+        if not isinstance(info, dict) or not _VOICE_RE.match(str(key)):
+            continue
+        quality = str(info.get("quality") or _VOICE_RE.match(key).group("quality"))
+        if quality not in QUALITIES:
+            continue
+        size = 0
+        for path, meta in (info.get("files") or {}).items():
+            if str(path).endswith(".onnx") and isinstance(meta, dict):
+                size = int(meta.get("size_bytes") or 0)
+        size_mb = round(size / 1e6) if size else None
+        locale = key.split("-", 1)[0].replace("_", "-")
+        mark = " (installed)" if key in installed else ""
+        size_text = f", {size_mb} MB" if size_mb else ""
+        voices.append(
+            {
+                "name": key,
+                "locale": locale,
+                "quality": quality,
+                "size_mb": size_mb,
+                "installed": key in installed,
+                "label": f"{key}{size_text}{mark}",
+            }
+        )
+    voices.sort(key=lambda v: (QUALITIES.index(v["quality"]), v["name"].lower()))
+    return voices
+
+
+def catalog(log=None) -> list[dict]:
+    """Every published Piper voice (see ``parse_catalog``).
+
+    The list (~1 MB) is cached in the voices folder and fetched again at
+    most once a day. Offline, the cached copy is used; without one, only
+    the installed voices are listed.
+    """
+    path = voices_dir() / "voices.json"
+    with _catalog_lock:
+        fresh = path.is_file() and time.time() - path.stat().st_mtime < CATALOG_MAX_AGE
+        if not fresh:
+            try:
+                req = urllib.request.Request(_CATALOG_URL, headers={"User-Agent": "twitchTTS"})
+                with urllib.request.urlopen(req, timeout=20) as resp:
+                    body = resp.read()
+                json.loads(body)  # only cache a list that parses
+                path.parent.mkdir(parents=True, exist_ok=True)
+                tmp = path.with_name("voices.json.part")
+                tmp.write_bytes(body)
+                os.replace(tmp, path)
+            except Exception as exc:  # noqa: BLE001 - offline: use what we have
+                if log:
+                    log(f"Could not fetch the Piper voice list: {exc}")
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+    installed = set(installed_voices())
+    voices = parse_catalog(data, installed)
+    listed = {v["name"] for v in voices}
+    # Installed voices missing from the list (offline, first run) still show.
+    for name in sorted(installed - listed):
+        match = _VOICE_RE.match(name)
+        quality = match.group("quality") if match else "medium"
+        voices.append(
+            {"name": name, "locale": name.split("-", 1)[0].replace("_", "-"),
+             "quality": quality, "size_mb": None, "installed": True,
+             "label": f"{name} (installed)"}
+        )
+    return voices
+
+
 def ensure_voice(name: str = DEFAULT_VOICE, log=None) -> bool:
     """Download a voice if it is missing. Returns True when it is installed."""
     match = _VOICE_RE.match(name or "")
@@ -115,7 +201,7 @@ def ensure_voice(name: str = DEFAULT_VOICE, log=None) -> bool:
             "quality": match.group("quality"),
         }
         if log:
-            log(f"Downloading Piper voice {name} (about 60 MB)...")
+            log(f"Downloading Piper voice {name}...")
         # Config first, model last: a voice counts as installed only once
         # both files exist, and each lands via an atomic rename.
         for ext in (".onnx.json", ".onnx"):

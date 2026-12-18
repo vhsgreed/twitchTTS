@@ -99,6 +99,13 @@ class ApiRoutingTests(HTTPTestBase):
         self.assertIn(data["status"], ("ok", "starting", "error"))
         self.assertIn("uptime", data)
 
+    def test_piper_catalog(self):
+        voices = [{"name": "en_US-amy-low", "quality": "low"}]
+        with mock.patch.object(app.piper_engine, "catalog", return_value=voices):
+            status, headers, body = self.request("GET", "/api/piper/catalog")
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), voices)
+
     def test_unknown_api_path_is_404(self):
         self.assertEqual(self.request("GET", "/api/nope")[0], 404)
         self.assertEqual(self.request("POST", "/api/nope", body=b"{}")[0], 404)
@@ -122,7 +129,7 @@ class ApiRoutingTests(HTTPTestBase):
 
 class OriginPolicyTests(HTTPTestBase):
     def test_cross_origin_get_is_rejected(self):
-        for path in ("/api/config", "/api/status", "/api/voices?mode=piper"):
+        for path in ("/api/config", "/api/status", "/api/voices?mode=piper", "/api/piper/catalog"):
             with self.subTest(path=path):
                 status, _, _ = self.request("GET", path, headers={"Origin": EVIL})
                 self.assertEqual(status, 403)

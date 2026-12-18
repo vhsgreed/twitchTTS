@@ -8,6 +8,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Piper voice picker: Options > Voice has a "Voice quality" menu (Extra low,
+  Low, Medium, High, each with its number of voices) and lists that
+  quality's voices with their download size and which are installed. The
+  picked voice downloads when you save, even with `piper_auto_download`
+  off. The list comes from the piper-voices catalog, cached for a day
+  (`GET /api/piper/catalog`).
+
 - eSpeak NG engine (`tts_mode: "espeak"`): a free, open-source, classic
   (non-neural) voice that needs a few MB of RAM only while speaking. For
   Linux, where Windows SAPI does not exist, and low-memory machines. Shown
@@ -15,6 +22,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `espeak_voice` (`en-us`) and `espeak_rate` (175 wpm).
 - `install_linux.sh` installs `espeak-ng`, and `--light` skips Piper so the
   app speaks with eSpeak NG only.
+- Windows: the exe includes eSpeak NG 1.52.0, so the light engine works
+  without installing anything.
 
 ### Changed
 
@@ -25,6 +34,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Fallback order is Piper, Windows SAPI, eSpeak NG, edge-tts. A Linux
   install without Piper starts on eSpeak NG instead of the cloud voice.
 - On eSpeak NG the Piper voice is not preloaded for fallback.
+- Windows System voices are spoken in-process through COM instead of
+  starting a PowerShell process (and the .NET runtime) for every message.
+  If COM fails, the app logs it once and goes back to PowerShell.
+  `/api/config` reports which one is in use as `system_backend`.
 
 ### Fixed
 

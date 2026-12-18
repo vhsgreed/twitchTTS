@@ -34,6 +34,7 @@ import edge_tts
 import announce
 import espeak_engine
 import piper_engine
+import sapi_engine
 import power_events
 from config import get_config_dir, get_config_path, load_config, save_config
 from emotes import fetch_emote_names
@@ -235,7 +236,10 @@ def set_voice_for(mode: str, voice: str) -> None:
     if mode == "piper":
         if voice != PIPER_VOICE:
             PIPER_VOICE = voice
-            threading.Thread(target=prepare_piper, name="piper-prepare", daemon=True).start()
+            # Picked by the user: download it even with auto-download off.
+            threading.Thread(
+                target=prepare_piper, kwargs={"download": True}, name="piper-prepare", daemon=True
+            ).start()
     elif mode == "system":
         SYSTEM_VOICE = voice
     elif mode == "espeak":
@@ -715,13 +719,17 @@ def generate_tts_audio_sync(text: str, voice: str) -> bytes:
     raise RuntimeError("; ".join(failures) or "no TTS engine available")
 
 
-def prepare_piper() -> None:
-    """Download (if allowed) and load the Piper voice so fallback is instant."""
+def prepare_piper(download: bool = False) -> None:
+    """Download (if allowed) and load the Piper voice so fallback is instant.
+
+    ``download``: the user picked this voice, so fetch it even when
+    ``piper_auto_download`` (meant for the first-run default) is off.
+    """
     if not piper_engine.available():
         return
     try:
         name = piper_engine.resolve(PIPER_VOICE, PIPER_VOICE)
-        if name != PIPER_VOICE and PIPER_AUTO_DOWNLOAD:
+        if name != PIPER_VOICE and (PIPER_AUTO_DOWNLOAD or download):
             piper_engine.ensure_voice(PIPER_VOICE, log=app_log)
             name = PIPER_VOICE
         if name is None:
@@ -750,12 +758,38 @@ def _no_window_flags() -> int:
     return 0
 
 
+# Set when in-process SAPI failed once; PowerShell is used from then on.
+sapi_direct_failed = False
+
+
+def _sapi_direct_ok() -> bool:
+    return sapi_engine.available() and not sapi_direct_failed
+
+
+def _sapi_direct_broke(exc: Exception) -> None:
+    global sapi_direct_failed
+    sapi_direct_failed = True
+    app_log(
+        f"Windows voices via COM failed ({_short_error(exc)}); using PowerShell instead",
+        level="warn",
+    )
+
+
 def list_system_voices() -> list[dict]:
-    """Enumerate Windows SAPI voices via PowerShell (cached). Offline mode."""
+    """Enumerate Windows SAPI voices (cached). Offline mode."""
     global system_voices_cache
     with system_voices_lock:
         if system_voices_cache is not None:
             return system_voices_cache
+    if _sapi_direct_ok():
+        try:
+            result = sapi_engine.list_voices()
+        except Exception as exc:  # noqa: BLE001 - fall back to PowerShell
+            _sapi_direct_broke(exc)
+        else:
+            with system_voices_lock:
+                system_voices_cache = result
+            return result
     script = (
         "Add-Type -AssemblyName System.Speech; "
         "$s = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
@@ -794,7 +828,22 @@ def list_system_voices() -> list[dict]:
 
 
 def generate_system_tts(text: str, voice: str) -> bytes:
-    """Synthesize speech with Windows SAPI and return WAV bytes (offline)."""
+    """Synthesize speech with Windows SAPI and return WAV bytes (offline).
+
+    In-process through COM when comtypes is there; otherwise, or after COM
+    failed once, through a PowerShell process per message.
+    """
+    if _sapi_direct_ok():
+        try:
+            return sapi_engine.synthesize(text, voice)
+        except Exception as exc:  # noqa: BLE001
+            if "not installed" in str(exc):
+                raise  # a missing voice is not a COM failure
+            _sapi_direct_broke(exc)
+    return _generate_system_tts_powershell(text, voice)
+
+
+def _generate_system_tts_powershell(text: str, voice: str) -> bytes:
     # Args are embedded base64-encoded: -Command joins trailing args with
     # spaces into the script text, so passing them as args breaks parsing.
     text_b64 = base64.b64encode(text.encode("utf-8")).decode("ascii")
@@ -1388,7 +1437,8 @@ def make_http_server(
                 return
             parsed = urllib.parse.urlparse(self.path)
             if (
-                parsed.path in ("/api/tts", "/api/voices", "/api/config", "/api/status")
+                parsed.path
+                in ("/api/tts", "/api/voices", "/api/piper/catalog", "/api/config", "/api/status")
                 and self._reject_cross_origin()
             ):
                 return
@@ -1401,6 +1451,14 @@ def make_http_server(
                 return
             if parsed.path == "/api/voices":
                 self._handle_voices_request(parsed)
+                return
+            if parsed.path == "/api/piper/catalog":
+                # Every downloadable Piper voice, for the Options picker.
+                try:
+                    self._send_json(piper_engine.catalog(log=app_log))
+                except Exception as exc:  # noqa: BLE001
+                    app_log(f"Failed to list Piper voices: {exc}", level="error")
+                    self.send_error(500, "Failed to list Piper voices")
                 return
             if parsed.path == "/api/status":
                 now = time.time()
@@ -1500,6 +1558,8 @@ def make_http_server(
                     "tts_voice": server_voice,
                     "active_voice": current_voice(),
                     "system_voice": SYSTEM_VOICE,
+                    # How Windows voices are spoken: in-process or PowerShell.
+                    "system_backend": "com" if _sapi_direct_ok() else "powershell",
                     "espeak_voice": ESPEAK_VOICE,
                     "espeak_rate": ESPEAK_RATE,
                     "tts_mode": TTS_MODE,

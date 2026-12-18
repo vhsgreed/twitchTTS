@@ -637,13 +637,23 @@ class TwitchTTSShell:
         )
         add_row(voice_tab, "Engine", engine_box)
 
+        # Piper only: pick a model size first, then a voice of that size.
+        quality_var = tk.StringVar()
+        quality_box = ttk.Combobox(voice_tab, textvariable=quality_var, state="readonly", width=28)
+        add_row(voice_tab, "Voice quality", quality_box)
+        quality_by_label: dict[str, str] = {}
+        piper_catalog: list[dict] = []
+
         voice_var = tk.StringVar()
-        voice_box = ttk.Combobox(voice_tab, textvariable=voice_var, state="readonly", width=28)
+        voice_box = ttk.Combobox(voice_tab, textvariable=voice_var, state="readonly", width=36)
         by_label: dict[str, str] = {}
         voice_cache: dict[str, list] = {start_mode: voices}
         current_mode = {"key": None}
         voice_hint = hint_label(voice_tab)
         add_row(voice_tab, "Voice", voice_box, voice_hint)
+        quality_names = {
+            "x_low": "Extra low (smallest)", "low": "Low", "medium": "Medium", "high": "High (largest)",
+        }
 
         def remember_voice() -> None:
             mode = current_mode["key"]
@@ -651,10 +661,78 @@ class TwitchTTSShell:
                 text = voice_var.get().strip()
                 chosen[mode] = by_label.get(text, "" if text == "(system default)" else text)
 
+        def piper_hint() -> None:
+            name = by_label.get(voice_var.get().strip(), voice_var.get().strip())
+            entry = next((v for v in piper_catalog if v["name"] == name), None)
+            if entry is None:
+                text = "Type any Piper voice name to download it (e.g. en_GB-alba-medium)."
+            elif entry.get("installed"):
+                text = "Installed."
+            else:
+                size = f" ({entry['size_mb']} MB)" if entry.get("size_mb") else ""
+                text = f"Downloads when you save{size}."
+            voice_hint.config(text=text)
+
+        def show_quality(_event=None) -> None:
+            """Fill the voice list with the Piper voices of the chosen size."""
+            quality = quality_by_label.get(quality_var.get(), "medium")
+            by_label.clear()
+            options = []
+            for v in piper_catalog:
+                if v["quality"] == quality:
+                    by_label[v["label"]] = v["name"]
+                    options.append(v["label"])
+            voice_box.config(values=options, state="normal")
+            want = chosen.get("piper", "")
+            label = next((lb for lb, n in by_label.items() if n == want), None)
+            if label is None and _event is not None and options:
+                # Switched size: the same voice in that size, else one in the
+                # same language, else the first.
+                base = want.rsplit("-", 1)[0]
+                lang = want.split("-", 1)[0]
+                label = (
+                    next((lb for lb, n in by_label.items() if n == f"{base}-{quality}"), None)
+                    or next((lb for lb, n in by_label.items() if n.startswith(lang + "-")), None)
+                    or options[0]
+                )
+            voice_var.set(label or want)
+            piper_hint()
+
+        def show_piper() -> None:
+            if not piper_catalog:
+                piper_catalog.extend(self._api("/api/piper/catalog", timeout=30.0) or [])
+            counts = {q: 0 for q in quality_names}
+            for v in piper_catalog:
+                counts[v["quality"]] = counts.get(v["quality"], 0) + 1
+            quality_by_label.clear()
+            for q, title in quality_names.items():
+                quality_by_label[f"{title} - {counts.get(q, 0)} voices"] = q
+            quality_box.config(values=list(quality_by_label))
+            want = chosen.get("piper", "")
+            current = next((v["quality"] for v in piper_catalog if v["name"] == want), None)
+            if current is None:
+                current = next((q for q in quality_names if want.endswith("-" + q)), "medium")
+            quality_var.set(next(lb for lb, q in quality_by_label.items() if q == current))
+            show_quality()
+
+        quality_box.bind("<<ComboboxSelected>>", show_quality)
+        voice_box.bind(
+            "<<ComboboxSelected>>",
+            lambda _e: piper_hint() if current_mode["key"] == "piper" else None,
+        )
+
         def show_engine(_event=None) -> None:
             remember_voice()
             mode = MODE_LABELS.get(engine_var.get(), "edge")
             current_mode["key"] = mode
+            for widget in quality_rows:
+                if mode == "piper":
+                    widget.grid()
+                else:
+                    widget.grid_remove()
+            if mode == "piper":
+                show_piper()
+                return
             if mode not in voice_cache:
                 voice_cache[mode] = self._api(f"/api/voices?mode={mode}", timeout=25.0) or []
             by_label.clear()
@@ -677,7 +755,6 @@ class TwitchTTSShell:
                 label = next((lb for lb in options if lb.startswith("en-US-JennyNeural")), options[0])
             voice_var.set(label or want or ("(system default)" if mode == "system" else ""))
             hints = {
-                "piper": "Type any Piper voice name to download it (e.g. en_GB-alba-medium).",
                 "espeak": "Lightest engine. Add +f1..+f5 or +m1..+m7 for other voices (e.g. en-us+f3).",
             }
             voice_hint.config(text=hints.get(mode, ""))
@@ -761,11 +838,15 @@ class TwitchTTSShell:
         add_row(audio_tab, "Audio queue size",
                 ttk.Spinbox(audio_tab, from_=1, to=500, textvariable=queue_var, width=8))
 
+        quality_rows: list[tk.Widget] = []
         for tab, rows in tab_rows.items():
             grid_row = 0
             for label, widget, hint in rows:
-                ttk.Label(tab, text=label).grid(row=grid_row, column=0, sticky="w", padx=(0, 8), pady=3)
+                label_widget = ttk.Label(tab, text=label)
+                label_widget.grid(row=grid_row, column=0, sticky="w", padx=(0, 8), pady=3)
                 widget.grid(row=grid_row, column=1, sticky="w", pady=3)
+                if widget is quality_box:
+                    quality_rows.extend((label_widget, widget))
                 grid_row += 1
                 if hint is not None:
                     hint.grid(row=grid_row, column=1, sticky="w")
