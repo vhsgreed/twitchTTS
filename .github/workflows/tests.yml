@@ -1,7 +1,6 @@
 name: Tests
 
-# Unit tests plus a desktop-app smoke test on Linux and Windows: the window
-# and the engine must run in one process.
+# Run unit tests, desktop smoke tests and engine memory reports on Linux and Windows.
 
 on:
   push:
@@ -46,3 +45,7 @@ jobs:
       - name: Smoke test, one process (Windows)
         if: runner.os == 'Windows'
         run: python tools/smoke_one_process.py
+      - name: Engine memory per engine
+        env:
+          SDL_AUDIODRIVER: dummy
+        run: python tools/engine_memory.py

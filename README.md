@@ -142,6 +142,7 @@ instead of by hand.
 |---|---|---|
 | `twitch_channel` | `your_channel_name` | Target Twitch channel |
 | `http_port` / `stream_port` | `8080` / `8081` | API / SSE stream ports |
+| `web_ui` | `false` | Serve the browser page at `http://localhost:8080/`. Off by default: the app window does not need it. It is served anyway when host audio is unavailable, since the browser then plays the audio |
 | `tts_voice` | `en-US-JennyNeural` | edge-tts voice |
 | `tts_mode` | `piper` | `piper` (offline neural), `system` (offline SAPI, Windows), `espeak` (offline eSpeak NG, light) or `edge` (cloud) |
 | `tts_fallback` | `true` | When the active engine fails, try the others (Piper -> SAPI -> eSpeak NG -> edge) |
@@ -178,10 +179,12 @@ text to Microsoft. With `tts_fallback` on, that also happens when every
 local engine fails; turn it off to stay fully offline.
 
 On a low-memory PC, pick **System** (Windows) or **eSpeak NG** (Linux or
-Windows). On eSpeak NG the Piper voice is never preloaded, even with
-fallback on: it loads only if eSpeak itself fails. On **System**, turn
-`tts_fallback` off, or the Piper voice is loaded as well so it is ready if
-needed.
+Windows). Only the engine you picked is in memory, and on Piper only one
+voice model. Fallback engines load only when the active engine actually
+fails, and a Piper model loaded that way is unloaded again once the active
+engine works. Switching engines unloads the old one and holds the chat
+queue until the new one is ready; no messages are dropped. edge-tts, once
+used, stays loaded until the app restarts (Python cannot unload it).
 
 ## Lightweight voice (eSpeak NG)
 
@@ -289,8 +292,9 @@ journalctl --user -u twitchtts -f
 ```
 
 Config is `config.json` next to the sources (auto-created on first run).
-The engine binds to `127.0.0.1` — from another machine, use an SSH tunnel
-and open `http://localhost:8080/index.html`:
+The engine binds to `127.0.0.1` — from another machine, set `"web_ui": true`
+(unless the server has no audio device, where the page is on anyway), use an
+SSH tunnel and open `http://localhost:8080/index.html`:
 
 ```bash
 ssh -L 8080:localhost:8080 -L 8081:localhost:8081 user@server

@@ -29,7 +29,6 @@ from collections import deque
 from datetime import datetime
 from pathlib import Path
 
-import edge_tts
 
 import announce
 import espeak_engine
@@ -113,6 +112,10 @@ QUEUE_SIZE = max(1, int(AUDIO_CONFIG.get("queue_size", 50)))
 audio_state["muted"] = bool(AUDIO_CONFIG.get("muted", False))
 audio_state["volume"] = max(0.0, min(1.0, float(AUDIO_CONFIG.get("volume", 0.8))))
 server_voice = DEFAULT_TTS_VOICE
+# The browser page (index.html) is off unless asked for: the tray app talks
+# to the API directly and does not need it. It is still served when host
+# audio is unavailable, because the page is then the only way to hear chat.
+WEB_UI_ENABLED = bool(CONFIG.get("web_ui", False))
 
 # Chat reading: join announcements and speaker names (see announce.py).
 speakers = announce.SpeakerTracker()
@@ -238,9 +241,13 @@ def set_voice_for(mode: str, voice: str) -> None:
         if voice != PIPER_VOICE:
             PIPER_VOICE = voice
             # Picked by the user: download it even with auto-download off.
-            threading.Thread(
-                target=prepare_piper, kwargs={"download": True}, name="piper-prepare", daemon=True
-            ).start()
+            # Loaded only when Piper is speaking; otherwise it loads (and
+            # downloads) when Piper is next switched to.
+            if TTS_MODE == "piper":
+                threading.Thread(
+                    target=prepare_piper, kwargs={"download": True},
+                    name="piper-prepare", daemon=True,
+                ).start()
     elif mode == "system":
         SYSTEM_VOICE = voice
     elif mode == "espeak":
@@ -469,6 +476,11 @@ STATIC_EXTENSIONS = (".html", ".css", ".js", ".svg", ".png", ".jpg", ".jpeg",
                      ".webp", ".gif", ".ico", ".woff", ".woff2")
 
 
+def web_ui_active() -> bool:
+    """Serve the browser page when enabled, or when it is the only audio output."""
+    return WEB_UI_ENABLED or not audio_enabled
+
+
 def static_path_allowed(path: str) -> bool:
     """Only the UI files are public.
 
@@ -554,7 +566,13 @@ def audio_worker() -> None:
         item = speech_queue.get()
         if item is None:
             return
-        user, text, voice, first = item
+        user, text, _queued_voice, first = item
+        # Hold the queue while the engine is being switched, so messages
+        # are not spoken by a half-loaded engine or dropped.
+        engine_ready.wait()
+        # Resolve the voice now, not at enqueue: the engine may have changed
+        # while the message waited, and voice names are engine-specific.
+        voice = resolve_voice(user)
         # Decide the name prefix now, in playback order, so "the speaker
         # changed" matches what the audience hears.
         spoken = speakers.compose(user, text, first)
@@ -630,12 +648,24 @@ def start_console_controls() -> None:
         ).start()
 
 
+def edge_tts_module():
+    """Import edge-tts on first use.
+
+    edge-tts and the aiohttp stack under it add about 19 MB to the engine,
+    a third of its idle size. On Piper, SAPI or eSpeak it is never loaded
+    unless the engine falls back to it.
+    """
+    import edge_tts
+
+    return edge_tts
+
+
 async def generate_edge_tts(text: str, voice: str) -> bytes:
     """Synthesize MP3 bytes with edge-tts (cloud)."""
     if not voice or not voice.endswith("Neural"):
         # Fallback from another engine: its voice names mean nothing here.
         voice = server_voice if server_voice.endswith("Neural") else "en-US-JennyNeural"
-    communicate = edge_tts.Communicate(text, voice)
+    communicate = edge_tts_module().Communicate(text, voice)
     audio = bytearray()
     async for chunk in communicate.stream():
         if chunk["type"] == "audio":
@@ -706,6 +736,10 @@ def generate_tts_audio_sync(text: str, voice: str) -> bytes:
             continue
         if mode == "edge":
             edge_down_until = 0.0
+        if mode == TTS_MODE and mode != "piper" and piper_engine.loaded_voices():
+            # Piper was only loaded to cover for a failure: the active
+            # engine works again, so give its model's memory back.
+            piper_engine.unload_all()
         if mode != TTS_MODE and failures:
             app_log(
                 f"{'; '.join(failures)} - spoke with {ENGINE_NAMES[mode]} instead",
@@ -713,6 +747,75 @@ def generate_tts_audio_sync(text: str, voice: str) -> bytes:
             )
         return audio
     raise RuntimeError("; ".join(failures) or "no TTS engine available")
+
+
+# Cleared while the engine is being switched: the audio worker holds the
+# queue until the new engine is loaded.
+engine_ready = threading.Event()
+engine_ready.set()
+engine_switch_lock = threading.Lock()
+
+
+def _release_engine(mode: str) -> None:
+    """Free what an engine holds in memory once it is no longer active."""
+    global cached_voices
+    if mode == "piper":
+        piper_engine.unload_all()
+    elif mode == "system" and sapi_engine.available():
+        sapi_engine.close()
+    elif mode == "edge":
+        with voices_lock:
+            cached_voices = None
+
+
+def _load_engine(mode: str) -> None:
+    """Load what an engine needs before it speaks."""
+    if mode == "piper":
+        # Switching to Piper is the user's choice: fetch the voice if needed.
+        prepare_piper(download=True)
+    elif mode == "edge":
+        edge_tts_module()
+
+
+def switch_engine(mode: str) -> bool:
+    """Make ``mode`` the active engine, holding the queue while it loads.
+
+    Unloads the previous engine, loads the new one in a background thread
+    and resumes the queue when it is ready. Returns False when ``mode`` is
+    already active.
+    """
+    global TTS_MODE
+    with engine_switch_lock:
+        old = TTS_MODE
+        if mode == old:
+            return False
+        engine_ready.clear()
+        TTS_MODE = mode
+    waiting = speech_queue.qsize() if speech_queue else 0
+    app_log(
+        f"Switching engine {ENGINE_NAMES[old]} -> {ENGINE_NAMES[mode]}"
+        + (f": holding {waiting} queued messages" if waiting else "")
+    )
+
+    def run() -> None:
+        try:
+            _release_engine(old)
+            _load_engine(mode)
+        except Exception as exc:  # noqa: BLE001 - fallback still covers it
+            app_log(f"Loading {ENGINE_NAMES[mode]} failed: {_short_error(exc)}", level="warn")
+        finally:
+            with engine_switch_lock:
+                if TTS_MODE == mode:
+                    engine_ready.set()
+            left = speech_queue.qsize() if speech_queue else 0
+            if TTS_MODE == mode:
+                app_log(
+                    f"{ENGINE_NAMES[mode]} ready"
+                    + (f": resuming {left} queued messages" if left else "")
+                )
+
+    threading.Thread(target=run, name="engine-switch", daemon=True).start()
+    return True
 
 
 def prepare_piper(download: bool = False) -> None:
@@ -886,7 +989,7 @@ def get_active_voices() -> list[dict]:
 
 async def list_voices() -> list[dict]:
     """Fetch Edge TTS voices and convert them to the browser-facing format."""
-    voices = await edge_tts.list_voices()
+    voices = await edge_tts_module().list_voices()
     return [
         {
             "name": voice["ShortName"],
@@ -933,8 +1036,9 @@ async def load_third_party_emotes() -> None:
 
 async def preload_voices() -> None:
     """Warm up the voice list cache before handling HTTP requests."""
-    if TTS_MODE in ("system", "piper"):
-        # Local voices are cheap; load them lazily instead.
+    if TTS_MODE != "edge":
+        # Local voice lists are cheap and read on demand; fetching the
+        # edge-tts list here would load edge-tts for nothing.
         return
     global cached_voices
     try:
@@ -1439,6 +1543,10 @@ def make_http_server(
             ):
                 return
             if parsed.path == "/api/tts":
+                # Only the browser page plays audio from here.
+                if not web_ui_active():
+                    self.send_error(404, "Web interface is turned off")
+                    return
                 self._handle_tts_request(parsed)
                 return
             if parsed.path == "/api/voices":
@@ -1489,12 +1597,18 @@ def make_http_server(
             if not static_path_allowed(parsed.path):
                 self.send_error(404, "Not found")
                 return
+            if not web_ui_active():
+                self.send_error(404, "Web interface is turned off (Options > General)")
+                return
             super().do_GET()
 
         def send_head(self):
             """Serve only the UI files from the bundle directory."""
             if not static_path_allowed(urllib.parse.urlparse(self.path).path):
                 self.send_error(404, "Not found")
+                return None
+            if not web_ui_active():
+                self.send_error(404, "Web interface is turned off (Options > General)")
                 return None
             return super().send_head()
 
@@ -1558,6 +1672,8 @@ def make_http_server(
                     "special_users": sorted(SPECIAL_USERS),
                     "cooldown_seconds": int(COOLDOWN_SECONDS),
                     "close_to_tray": bool(CONFIG.get("close_to_tray", True)),
+                    "web_ui": WEB_UI_ENABLED,
+                    "web_ui_active": web_ui_active(),
                     "max_chars": MAX_CHARS,
                     "announce_first_chatters": speakers.announce,
                     "announce_template": speakers.announce_template,
@@ -1577,7 +1693,6 @@ def make_http_server(
 
         def _handle_voice_request(self):
             """Set the voice (and optionally the TTS engine mode) for host audio."""
-            global TTS_MODE
             body = self._read_json_body()
             if not isinstance(body, dict):
                 self.send_error(400, "Missing voice parameter")
@@ -1588,15 +1703,16 @@ def make_http_server(
             if problem:
                 self.send_error(400, problem)
                 return
-            mode_changed = mode != TTS_MODE
-            TTS_MODE = mode
 
             if "voice" in body:
                 voice = body["voice"].strip() if isinstance(body["voice"], str) else ""
                 if not voice:
                     self.send_error(400, "Missing voice parameter")
                     return
-                set_voice_for(TTS_MODE, voice)
+                # Before the switch, so the new engine loads this voice
+                # instead of loading the old one first.
+                set_voice_for(mode, voice)
+            mode_changed = switch_engine(mode)
 
             app_log(f"Host audio: engine={ENGINE_NAMES[TTS_MODE]}, voice={current_voice() or 'default'}")
             if main_loop and main_loop.is_running():
@@ -1617,6 +1733,7 @@ def make_http_server(
             global ESPEAK_VOICE, ESPEAK_RATE
             global TWITCH_CHANNEL, COMMAND_PREFIX, REQUIRE_PREFIX, SPECIAL_USERS
             global COOLDOWN_SECONDS, MAX_CHARS, QUEUE_SIZE, AUDIO_ENABLED_BY_DEFAULT
+            global WEB_UI_ENABLED
             body = self._read_json_body()
             if not isinstance(body, dict):
                 self.send_error(400, "Invalid config payload")
@@ -1687,6 +1804,7 @@ def make_http_server(
             COOLDOWN_SECONDS = float(merged.get("cooldown_seconds", COOLDOWN_SECONDS))
             MAX_CHARS = int(merged.get("max_chars", MAX_CHARS))
             apply_chat_reading(merged)
+            WEB_UI_ENABLED = bool(merged.get("web_ui", WEB_UI_ENABLED))
             merged_audio = merged.get("audio")
             if isinstance(merged_audio, dict):
                 QUEUE_SIZE = max(1, int(merged_audio.get("queue_size", QUEUE_SIZE)))
@@ -1705,7 +1823,7 @@ def make_http_server(
             if new_piper_voice != PIPER_VOICE:
                 set_voice_for("piper", new_piper_voice)
             if isinstance(merged.get("tts_mode"), str) and not mode_unsupported(merged["tts_mode"].strip()):
-                TTS_MODE = merged["tts_mode"].strip()
+                switch_engine(merged["tts_mode"].strip())
             TTS_FALLBACK = bool(merged.get("tts_fallback", TTS_FALLBACK))
             if (TTS_MODE, current_voice()) != (old_mode, old_voice):
                 app_log(f"Engine {ENGINE_NAMES[TTS_MODE]}, voice {current_voice() or 'default'} (from saved config)")
@@ -1823,8 +1941,9 @@ def start_http_server() -> None:
         )
         return
     http_server = httpd
-    app_log(f"Web interface serving at http://localhost:{HTTP_PORT}")
-    app_log(f"Serving files from {BUNDLE_DIR}")
+    app_log(f"API serving at http://localhost:{HTTP_PORT}")
+    if WEB_UI_ENABLED:
+        app_log(f"Web interface at http://localhost:{HTTP_PORT}/")
     threading.Thread(target=httpd.serve_forever, name="http", daemon=True).start()
 
 
@@ -1856,10 +1975,10 @@ async def main(argv: list[str] | None = None, console: bool = True) -> None:
     app_log("TTS engine starting...")
     load_user_voices()
     start_http_server()
-    # On eSpeak (the low-RAM choice) Piper is not preloaded: it would hold
-    # its voice model in memory for a fallback that may never happen. It
-    # still loads on demand if eSpeak ever fails.
-    if TTS_MODE == "piper" or (TTS_FALLBACK and TTS_MODE != "espeak"):
+    # Only the active engine is loaded. Piper is not preloaded as a
+    # fallback: its model would sit in memory for a failure that may never
+    # happen. It still loads on demand if the active engine fails.
+    if TTS_MODE == "piper":
         threading.Thread(target=prepare_piper, name="piper-prepare", daemon=True).start()
     await load_third_party_emotes()
 
@@ -1896,12 +2015,19 @@ async def main(argv: list[str] | None = None, console: bool = True) -> None:
                 audio_player = player
                 audio_enabled = True
                 speech_queue = queue.Queue(maxsize=QUEUE_SIZE)
-                app_log("Host audio enabled - the browser page is now a remote control")
+                app_log("Host audio enabled")
                 if console:
                     start_console_controls()
                 threading.Thread(
                     target=audio_worker, name="audio-worker", daemon=True
                 ).start()
+
+    if not audio_enabled and not WEB_UI_ENABLED:
+        app_log(
+            f"No host audio: the web interface is on at http://localhost:{HTTP_PORT}/ "
+            "so chat can still be heard in a browser",
+            level="warn",
+        )
 
     resume_watcher = power_events.ResumeWatcher(on_system_resume)
     resume_watcher.start()

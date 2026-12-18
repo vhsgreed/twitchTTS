@@ -42,9 +42,10 @@ QUALITIES = ("x_low", "low", "medium", "high")  # smallest model first
 _catalog_lock = threading.Lock()
 
 _loaded: dict[str, object] = {}  # insertion order = least recently used first
-# Each loaded voice holds 60-120 MB. Viewers can switch voices with !voice,
-# so keep only the most recently used ones instead of every voice ever used.
-MAX_LOADED_VOICES = 2
+# Each loaded voice holds 60-120 MB, so only the voice in use is kept. A
+# viewer's !voice override with another Piper voice swaps the model, which
+# costs a load (about a second) instead of a second model in memory.
+MAX_LOADED_VOICES = 1
 # onnxruntime starts one worker thread per CPU core by default (16+ on a
 # desktop) and keeps them spinning after each run. Two threads keep a chat
 # line well under a second; more mostly add threads and memory.
@@ -262,6 +263,19 @@ def _voice(name: str):
             _loaded.pop(next(iter(_loaded)))
             trim_heap()
         return voice
+
+
+def loaded_voices() -> list[str]:
+    return list(_loaded)
+
+
+def unload_all() -> None:
+    """Drop every loaded model and give the memory back to the OS."""
+    with _load_lock:
+        if not _loaded:
+            return
+        _loaded.clear()
+    trim_heap()
 
 
 def preload(name: str) -> None:

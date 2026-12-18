@@ -15,6 +15,7 @@
   "espeak_voice": "en-us",
   "espeak_rate": 175,
   "close_to_tray": true,
+  "web_ui": false,
   "announce_first_chatters": true,
   "announce_template": "{user} joined the chat and says:",
   "speak_names": "auto",

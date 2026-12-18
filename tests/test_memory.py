@@ -17,12 +17,20 @@ class LoadedVoiceLimitTests(unittest.TestCase):
         piper_engine._loaded.clear()
         piper_engine._loaded.update(self.saved)
 
-    def test_keeps_only_most_recent_voices(self):
+    def test_keeps_only_the_voice_in_use(self):
         with mock.patch.object(piper_engine, "_load_lean", side_effect=lambda path: object()) as load:
-            for name in ("a", "b", "a", "c"):
+            for name in ("a", "a", "b", "c"):
                 piper_engine.preload(name)
-        self.assertEqual(list(piper_engine._loaded), ["a", "c"])
-        self.assertEqual(load.call_count, 3)  # "a" was reused, not reloaded
+        self.assertEqual(list(piper_engine._loaded), ["c"])
+        self.assertEqual(load.call_count, 3)  # the repeated "a" was reused, not reloaded
+
+    def test_unload_all_frees_every_model(self):
+        with mock.patch.object(piper_engine, "_load_lean", side_effect=lambda path: object()):
+            piper_engine.preload("a")
+        with mock.patch.object(piper_engine, "trim_heap") as trim:
+            piper_engine.unload_all()
+        self.assertEqual(piper_engine.loaded_voices(), [])
+        trim.assert_called_once()
 
     def test_limit_matches_constant(self):
         with mock.patch.object(piper_engine, "_load_lean", side_effect=lambda path: object()):

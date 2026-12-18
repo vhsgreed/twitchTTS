@@ -27,6 +27,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
+- Only the active engine is in memory. edge-tts is imported on first use
+  instead of at startup (engine idle on eSpeak NG: 55 -> 45 MB on Linux),
+  Piper is no longer preloaded as a fallback, and Piper keeps one voice
+  model loaded instead of two. Switching engine unloads the old one
+  (Piper model, SAPI voice, edge-tts voice list) and holds the chat queue
+  until the new engine is ready, then resumes it.
+- Tests run on Windows and Linux for every pull request, with a per-engine
+  memory report (`tools/engine_memory.py`).
+- The browser page (web interface) is off by default; turn it on in
+  Options > General ("Web interface in a browser", config `web_ui`). The
+  API the app window uses is unchanged. The page is still served when host
+  audio is unavailable, because the browser is then the only audio output.
 - Fallback order is Piper, Windows SAPI, eSpeak NG, edge-tts. A Linux
   install without Piper starts on eSpeak NG instead of the cloud voice.
 - On eSpeak NG the Piper voice is not preloaded for fallback.

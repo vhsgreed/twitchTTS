@@ -611,6 +611,14 @@ class TwitchTTSShell:
         add_row(general_tab, "Close button minimizes to tray",
                 ttk.Checkbutton(general_tab, variable=close_to_tray_var))
 
+        web_ui_var = tk.BooleanVar(value=bool(cfg.get("web_ui", False)))
+        add_row(
+            general_tab,
+            "Web interface in a browser",
+            ttk.Checkbutton(general_tab, variable=web_ui_var),
+            hint_label(general_tab, f"Off by default. When on: http://localhost:{self.port}/"),
+        )
+
         # ---- Voice: engine first, then a voice from that engine's list.
         # Each engine keeps its own voice
         # (tts_voice / piper_voice / system_voice / espeak_voice).
@@ -880,6 +888,7 @@ class TwitchTTSShell:
                 "max_chars": int(float(maxchars_var.get() or 200)),
                 "special_users": special,
                 "close_to_tray": close_to_tray_var.get(),
+                "web_ui": web_ui_var.get(),
                 "tts_fallback": fallback_var.get(),
                 "announce_first_chatters": announce_var.get(),
                 "announce_template": announce_tpl_var.get().strip() or "{user} joined the chat and says:",
