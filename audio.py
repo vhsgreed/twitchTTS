@@ -25,6 +25,8 @@ os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 import miniaudio  # noqa: E402
 import pygame  # noqa: E402
 
+from memtrim import trim_heap  # noqa: E402
+
 MIXER_FREQUENCY = 44100
 MIXER_SIZE = -16
 MIXER_CHANNELS = 1
@@ -255,6 +257,9 @@ class AudioPlayer:
                 self._log("Audio output stalled; reopening the audio device")
                 if self._reopen_mixer():
                     self._play_clip(mp3_bytes)
+            # The clip's decoded PCM (a few MB) is freed by now: give the
+            # pages back to the OS.
+            trim_heap()
 
     def _play_clip(self, mp3_bytes: bytes) -> bool | None:
         """Play one clip to the end; False when the device stalled mid-clip.

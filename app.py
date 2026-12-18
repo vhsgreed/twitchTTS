@@ -1842,6 +1842,10 @@ async def main() -> None:
 if __name__ == "__main__":
     import signal
 
+    from memtrim import set_process_name
+
+    set_process_name("twitchtts-core")
+
     if hasattr(signal, "SIGTERM"):
         # terminate()/systemctl stop: same clean shutdown path as Ctrl+C.
         signal.signal(signal.SIGTERM, signal.default_int_handler)
