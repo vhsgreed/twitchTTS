@@ -37,7 +37,12 @@ jobs:
           if (-not (Test-Path (Join-Path $exe.DirectoryName "espeak-ng-data"))) { throw "espeak-ng-data missing next to espeak-ng.exe" }
           Copy-Item $exe.DirectoryName espeak-ng -Recurse
           Get-ChildItem espeak-ng | Format-Table Name, Length
-          & espeak-ng\espeak-ng.exe --path=espeak-ng --version
+          # Speak once from the copy, the way the app calls it.
+          $dir = (Resolve-Path espeak-ng).Path
+          & "$dir\espeak-ng.exe" "--path=$dir" -w espeak-check.wav "eSpeak check" 2>&1 | Out-Host
+          "espeak-ng exit code: $LASTEXITCODE"
+          if (-not (Test-Path espeak-check.wav) -or (Get-Item espeak-check.wav).Length -lt 10000) { throw "bundled espeak-ng did not speak" }
+          $global:LASTEXITCODE = 0
       - name: Unit tests
         run: .venv\Scripts\python -m unittest discover -s tests -t . -v
       - name: Build exe
