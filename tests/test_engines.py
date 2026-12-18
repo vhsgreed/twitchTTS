@@ -1,4 +1,4 @@
-"""Tests for the engine chain and fallback ordering (piper -> system -> edge)."""
+"""Tests for the engine chain and fallback ordering (piper -> system -> espeak -> edge)."""
 
 import json
 import time
@@ -22,12 +22,12 @@ class EngineChainTests(unittest.TestCase):
     def test_all_supported_modes_in_documented_order(self):
         app.TTS_MODE, app.TTS_FALLBACK = "edge", True
         with mock.patch.object(app, "mode_unsupported", return_value=None):
-            self.assertEqual(app.engine_chain(), ["edge", "piper", "system"])
+            self.assertEqual(app.engine_chain(), ["edge", "piper", "system", "espeak"])
 
     def test_active_engine_first(self):
         app.TTS_MODE, app.TTS_FALLBACK = "piper", True
         with mock.patch.object(app, "mode_unsupported", return_value=None):
-            self.assertEqual(app.engine_chain(), ["piper", "system", "edge"])
+            self.assertEqual(app.engine_chain(), ["piper", "system", "espeak", "edge"])
 
     def test_new_installs_start_on_a_local_engine(self):
         example = Path(app.__file__).with_name("config.example.json")
@@ -42,10 +42,19 @@ class EngineChainTests(unittest.TestCase):
         app.TTS_MODE, app.TTS_FALLBACK = "edge", True
 
         def unsupported(mode):
-            return "no" if mode == "system" else None
+            return "no" if mode in ("system", "espeak") else None
 
         with mock.patch.object(app, "mode_unsupported", side_effect=unsupported):
             self.assertEqual(app.engine_chain(), ["edge", "piper"])
+
+    def test_linux_without_piper_speaks_with_espeak_first(self):
+        app.TTS_MODE, app.TTS_FALLBACK = "espeak", True
+
+        def unsupported(mode):
+            return "no" if mode in ("system", "piper") else None
+
+        with mock.patch.object(app, "mode_unsupported", side_effect=unsupported):
+            self.assertEqual(app.engine_chain(), ["espeak", "edge"])
 
 
 class FallbackTests(unittest.TestCase):
@@ -60,8 +69,8 @@ class FallbackTests(unittest.TestCase):
         app.TTS_ENGINES.clear()
         app.TTS_ENGINES.update(engines)
 
-    def _engines(self, edge=None, piper=None, system=None):
-        app.TTS_ENGINES.update({"edge": edge, "piper": piper, "system": system})
+    def _engines(self, edge=None, piper=None, system=None, espeak=None):
+        app.TTS_ENGINES.update({"edge": edge, "piper": piper, "system": system, "espeak": espeak})
 
     def test_edge_failure_falls_back_to_piper(self):
         calls = []
@@ -90,17 +99,32 @@ class FallbackTests(unittest.TestCase):
                 mock.patch.object(app, "app_log"):
             self.assertEqual(app.generate_tts_audio_sync("hi", "x"), b"RIFFsapi")
 
+    def test_piper_failure_on_linux_falls_back_to_espeak(self):
+        app.TTS_MODE = "piper"
+
+        def unsupported(mode):
+            return "no" if mode == "system" else None
+
+        self._engines(
+            piper=lambda t, v: (_ for _ in ()).throw(RuntimeError("out of memory")),
+            espeak=lambda t, v: b"RIFFespeak",
+            edge=lambda t, v: self.fail("edge must not be reached"),
+        )
+        with mock.patch.object(app, "mode_unsupported", side_effect=unsupported), \
+                mock.patch.object(app, "app_log"):
+            self.assertEqual(app.generate_tts_audio_sync("hi", "x"), b"RIFFespeak")
+
     def test_all_engines_failing_reports_every_name(self):
         def boom(text, voice):
             raise RuntimeError("nope")
 
-        self._engines(edge=boom, piper=boom, system=boom)
+        self._engines(edge=boom, piper=boom, system=boom, espeak=boom)
         with mock.patch.object(app, "mode_unsupported", return_value=None), \
                 mock.patch.object(app, "app_log"):
             with self.assertRaises(RuntimeError) as ctx:
                 app.generate_tts_audio_sync("hi", "x")
         message = str(ctx.exception)
-        for name in ("edge-tts", "Piper", "Windows SAPI"):
+        for name in ("edge-tts", "Piper", "Windows SAPI", "eSpeak NG"):
             self.assertIn(name, message)
 
     def test_failing_edge_is_skipped_for_a_while(self):
@@ -110,7 +134,8 @@ class FallbackTests(unittest.TestCase):
             calls.append("edge")
             raise RuntimeError("down")
 
-        self._engines(edge=edge, piper=lambda t, v: b"RIFF", system=lambda t, v: b"RIFF")
+        self._engines(edge=edge, piper=lambda t, v: b"RIFF", system=lambda t, v: b"RIFF",
+                      espeak=lambda t, v: b"RIFF")
         with mock.patch.object(app, "mode_unsupported", return_value=None), \
                 mock.patch.object(app, "app_log"):
             app.generate_tts_audio_sync("one", "x")

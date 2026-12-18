@@ -18,6 +18,11 @@ accordance with their terms.
 | [ONNX Runtime](https://github.com/microsoft/onnxruntime) | MIT | Runs Piper voice models |
 | [NumPy](https://github.com/numpy/numpy) | BSD-3-Clause | Audio arrays in Piper |
 
+[eSpeak NG](https://github.com/espeak-ng/espeak-ng) (**GPL-3.0-or-later**)
+is an optional engine. It is not bundled: the user installs it from their
+package manager or the eSpeak NG installer, and the app runs the separate
+`espeak-ng` program, without linking to it.
+
 Piper voice models are downloaded at runtime, not bundled. Each has its own
 dataset license (see its `MODEL_CARD` on Hugging Face); the default
 `en_US-joe-medium` is CC0.
