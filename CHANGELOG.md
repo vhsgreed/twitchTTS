@@ -6,6 +6,21 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Linux: Piper memory no longer creeps up with every message. glibc kept the
+  memory freed after each synthesis, so the engine grew from ~150 MB to
+  ~700 MB over 400 chat messages; it now hands it back after each message
+  and stays near 150 MB.
+- Piper runs on 2 worker threads instead of one per CPU core, and idle
+  threads sleep instead of spinning. Tools such as htop list every thread
+  with the whole process's memory, so 16 threads looked like 16 copies of
+  the app.
+- Only the 2 most recently used Piper voices stay loaded (60-120 MB each),
+  so `!voice` switching no longer piles up voices.
+- Linux: the processes are named `twitchtts` (window) and `twitchtts-core`
+  (engine) in top, htop and System Monitor instead of `python3`.
+
 ## [0.4.0] - 2026-12-16
 
 ### Added

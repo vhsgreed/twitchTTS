@@ -20,6 +20,7 @@ import wave
 from pathlib import Path
 
 from config import get_config_dir
+from memtrim import trim_heap
 
 # CC0-licensed voice (OHF voice-datasets), safe for monetized streams.
 DEFAULT_VOICE = "en_US-joe-medium"
@@ -33,7 +34,14 @@ _VOICE_RE = re.compile(
     r"(?P<quality>x_low|low|medium|high)$"
 )
 
-_loaded: dict[str, object] = {}
+_loaded: dict[str, object] = {}  # insertion order = least recently used first
+# Each loaded voice holds 60-120 MB. Viewers can switch voices with !voice,
+# so keep only the most recently used ones instead of every voice ever used.
+MAX_LOADED_VOICES = 2
+# onnxruntime starts one worker thread per CPU core by default (16+ on a
+# desktop) and keeps them spinning after each run. Two threads keep a chat
+# line well under a second; more mostly add threads and memory.
+INFERENCE_THREADS = max(1, min(2, os.cpu_count() or 1))
 _load_lock = threading.Lock()
 _synth_lock = threading.Lock()  # espeak phonemizer state is process-global
 _download_lock = threading.Lock()
@@ -141,6 +149,10 @@ def _load_lean(model_path: str):
         config = PiperConfig.from_dict(json.load(f))
     opts = onnxruntime.SessionOptions()
     opts.enable_cpu_mem_arena = False
+    opts.intra_op_num_threads = INFERENCE_THREADS
+    opts.inter_op_num_threads = 1
+    # Idle worker threads sleep instead of spinning on a CPU core.
+    opts.add_session_config_entry("session.intra_op.allow_spinning", "0")
     session = onnxruntime.InferenceSession(
         model_path, sess_options=opts, providers=["CPUExecutionProvider"]
     )
@@ -149,7 +161,7 @@ def _load_lean(model_path: str):
 
 def _voice(name: str):
     with _load_lock:
-        voice = _loaded.get(name)
+        voice = _loaded.pop(name, None)
         if voice is None:
             path = str(voices_dir() / f"{name}.onnx")
             try:
@@ -159,7 +171,10 @@ def _voice(name: str):
                 from piper_tts import PiperVoice
 
                 voice = PiperVoice.load(path)
-            _loaded[name] = voice
+        _loaded[name] = voice  # (re)insert as most recently used
+        while len(_loaded) > MAX_LOADED_VOICES:
+            _loaded.pop(next(iter(_loaded)))
+            trim_heap()
         return voice
 
 
@@ -173,6 +188,7 @@ def synthesize(text: str, voice: str) -> bytes:
     buf = io.BytesIO()
     with _synth_lock, wave.open(buf, "wb") as wav:
         model.synthesize_wav(text, wav)
+    trim_heap()
     data = buf.getvalue()
     if len(data) <= 44:
         raise RuntimeError("Piper produced no audio")

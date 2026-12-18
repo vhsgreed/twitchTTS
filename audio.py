@@ -24,6 +24,8 @@ os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 import miniaudio  # noqa: E402
 import pygame  # noqa: E402
 
+from memtrim import trim_heap  # noqa: E402
+
 MIXER_FREQUENCY = 44100
 MIXER_SIZE = -16
 MIXER_CHANNELS = 1
@@ -222,6 +224,10 @@ class AudioPlayer:
 
             self._current_sound = None
             self._current_channel = None
+            # Drop the decoded PCM (a few MB per message) before waiting,
+            # and give the freed pages back to the OS.
+            del sound
+            trim_heap()
 
     def _ramp_channel(self) -> None:
         """Restore the channel volume after the burst-guard window."""

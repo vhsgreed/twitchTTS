@@ -1099,6 +1099,10 @@ def main() -> None:
         # Strip our flag before importing app: its argparse runs at import
         # time and would reject the unknown argument.
         sys.argv = [arg for arg in sys.argv if arg != "--engine"]
+        from memtrim import set_process_name
+
+        # Before importing app, so the engine's worker threads inherit it.
+        set_process_name("twitchtts-core")
         import app
 
         if hasattr(signal, "SIGTERM"):
@@ -1120,6 +1124,9 @@ def main() -> None:
         sys.exit(0)
     if action == "exit":
         sys.exit(0)  # nothing running, nothing to quit
+    from memtrim import set_process_name
+
+    set_process_name("twitchtts")
     TwitchTTSShell().run()
 
 
