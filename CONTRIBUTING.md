@@ -23,7 +23,8 @@ keep changes tight and consistent with the existing style.
 
 - The project deliberately stays small: `app.py` (server + IRC + SSE),
   `audio.py` (host playback queue), `emotes.py` (BTTV/FFZ/7TV emote names),
-  `sanitize.py` (chat text cleaning). Don't split things up without a good
+  `sanitize.py` (chat text cleaning), `power_events.py` (wake-up and unlock
+  detection). Don't split things up without a good
   reason.
 - Python 3.10+, type hints used where they help, stdlib-first.
 - There is no automated test suite yet; run the app and exercise the feature

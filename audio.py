@@ -18,6 +18,7 @@ import queue
 import threading
 import time
 import wave
+from typing import Callable
 
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 
@@ -41,6 +42,14 @@ MIXER_CHANNELS = 1
 BURST_GUARD_MS = 80
 MIN_LEAD_MS = BURST_GUARD_MS + 40
 SILENCE_LEVEL = 330  # ~1% of full scale; quieter samples count as silence
+
+# After sleep or hibernate the device under pygame's mixer can vanish while
+# the mixer still reports the channel as busy, so waiting on get_busy() alone
+# hung the player for good. A clip that is still "playing" this long after
+# its own length means the device is gone: the mixer is reopened.
+PLAYBACK_SLACK_SECONDS = 3.0
+# How long to wait between tries when the audio device cannot be reopened.
+REOPEN_RETRY_SECONDS = 2.0
 
 
 def _pad_lead(data: array.array, sample_rate: int, channels: int) -> array.array:
@@ -119,7 +128,11 @@ class AudioPlayer:
         volume: float = 0.8,
         muted: bool = False,
         queue_size: int = 50,
+        log: Callable[[str], None] | None = None,
     ) -> None:
+        self._log = log or (lambda _message: None)
+        self._reset_requested = threading.Event()
+        self._reopen_failed = False
         self._queue: queue.Queue[bytes] = queue.Queue(maxsize=max(1, int(queue_size)))
         self._volume = max(0.0, min(1.0, volume))
         self._muted = bool(muted)
@@ -160,6 +173,14 @@ class AudioPlayer:
             except queue.Empty:
                 break
 
+    def request_reset(self) -> None:
+        """Reopen the audio device before the next clip (after sleep/unlock).
+
+        The worker thread does the reopen between clips, so a clip that is
+        playing is not cut off by a reset that turns out to be unneeded.
+        """
+        self._reset_requested.set()
+
     def set_volume(self, volume: float) -> None:
         """Set the playback volume (0.0–1.0), applied live."""
         self._volume = max(0.0, min(1.0, volume))
@@ -196,20 +217,65 @@ class AudioPlayer:
         if self._current_sound is not None:
             self._current_sound.set_volume(effective)
 
+    def _reopen_mixer(self) -> bool:
+        """Close and reopen pygame's mixer; False while no device is available."""
+        self._reset_requested.clear()
+        try:
+            pygame.mixer.quit()
+        except pygame.error:
+            pass
+        try:
+            pygame.mixer.pre_init(
+                frequency=MIXER_FREQUENCY, size=MIXER_SIZE, channels=MIXER_CHANNELS
+            )
+            pygame.mixer.init()
+        except (pygame.error, OSError) as exc:
+            if not self._reopen_failed:
+                self._log(f"Audio device not available yet ({exc}); retrying")
+            self._reopen_failed = True
+            self._reset_requested.set()
+            return False
+        if self._reopen_failed:
+            self._log("Audio device is back")
+        self._reopen_failed = False
+        return True
+
     def _worker(self) -> None:
         while not self._stop_event.is_set():
+            if self._reset_requested.is_set() and not self._reopen_mixer():
+                # Keep queued clips until the device is back.
+                self._stop_event.wait(REOPEN_RETRY_SECONDS)
+                continue
             try:
                 mp3_bytes = self._queue.get(timeout=0.25)
             except queue.Empty:
                 continue
 
-            try:
-                sound = pygame.mixer.Sound(buffer=_mp3_to_pcm(mp3_bytes))
-            except (pygame.error, miniaudio.MiniaudioError, OSError):
-                # Un-decodable or truncated MP3 from a failed synthesis; drop it.
-                continue
+            if self._play_clip(mp3_bytes) is False:
+                # The device died under the clip: reopen it and play it again
+                # once, so the message that was cut off is still heard.
+                self._log("Audio output stalled; reopening the audio device")
+                if self._reopen_mixer():
+                    self._play_clip(mp3_bytes)
+            # The clip's decoded PCM (a few MB) is freed by now: give the
+            # pages back to the OS.
+            trim_heap()
 
-            self._current_sound = sound
+    def _play_clip(self, mp3_bytes: bytes) -> bool | None:
+        """Play one clip to the end; False when the device stalled mid-clip.
+
+        Returns None when the clip was dropped (undecodable) or stopped.
+        """
+        try:
+            sound = pygame.mixer.Sound(buffer=_mp3_to_pcm(mp3_bytes))
+        except (pygame.error, miniaudio.MiniaudioError, OSError):
+            # Un-decodable or truncated MP3 from a failed synthesis, or the
+            # mixer is closed; drop it.
+            return None
+
+        stalled = False
+        self._current_sound = sound
+        try:
             sound.set_volume(0.0 if self._muted else self._volume)
             self._current_channel = sound.play()
 
@@ -217,17 +283,21 @@ class AudioPlayer:
                 # Swallow pygame's start-of-playback noise burst.
                 self._current_channel.set_volume(0.0)
                 threading.Thread(target=self._ramp_channel, daemon=True).start()
+                deadline = time.monotonic() + sound.get_length() + PLAYBACK_SLACK_SECONDS
                 while self._current_channel.get_busy():
                     if self._stop_event.wait(0.05):
                         self._current_channel.stop()
                         break
-
+                    if time.monotonic() > deadline:
+                        self._current_channel.stop()
+                        stalled = True
+                        break
+        except pygame.error:
+            stalled = True
+        finally:
             self._current_sound = None
             self._current_channel = None
-            # Drop the decoded PCM (a few MB per message) before waiting,
-            # and give the freed pages back to the OS.
-            del sound
-            trim_heap()
+        return False if stalled else True
 
     def _ramp_channel(self) -> None:
         """Restore the channel volume after the burst-guard window."""
@@ -243,6 +313,7 @@ def init_player(
     volume: float = 0.8,
     muted: bool = False,
     queue_size: int = 50,
+    log: Callable[[str], None] | None = None,
 ) -> AudioPlayer | None:
     """Create and start an :class:`AudioPlayer`, or ``None`` when unavailable."""
     try:
@@ -252,6 +323,6 @@ def init_player(
         pygame.mixer.init()
     except (pygame.error, OSError):
         return None
-    player = AudioPlayer(volume=volume, muted=muted, queue_size=queue_size)
+    player = AudioPlayer(volume=volume, muted=muted, queue_size=queue_size, log=log)
     player.start()
     return player
