@@ -91,6 +91,11 @@ audio_state = {"muted": False, "volume": 0.8}
 last_speak_time: dict[str, float] = {}
 last_speak_lock = threading.Lock()
 
+# Set while the engine runs, so shutdown() can stop them. The desktop app
+# runs the engine in a thread of its own process and restarts it in place.
+http_server: socketserver.TCPServer | None = None
+resume_watcher: "power_events.ResumeWatcher | None" = None
+
 
 CONFIG = load_config()
 TWITCH_CHANNEL = CONFIG["twitch_channel"]
@@ -1802,23 +1807,35 @@ def make_http_server(
 
 
 def start_http_server() -> None:
-    """Serve static files and the HTTP endpoints for voices and TTS audio."""
+    """Serve static files and the HTTP endpoints for voices and TTS audio.
+
+    Binds the port before returning and serves on a daemon thread, so
+    shutdown() can always find and close the server it started.
+    """
+    global http_server
     try:
-        with make_http_server("127.0.0.1", HTTP_PORT, BUNDLE_DIR) as httpd:
-            app_log(f"Web interface serving at http://localhost:{HTTP_PORT}")
-            app_log(f"Serving files from {BUNDLE_DIR}")
-            httpd.serve_forever()
+        httpd = make_http_server("127.0.0.1", HTTP_PORT, BUNDLE_DIR)
     except OSError as exc:
         app_log(
             f"Could not start web server on port {HTTP_PORT} ({exc}). "
             "Close any old TTS Engine window and try again.",
             level="error",
         )
+        return
+    http_server = httpd
+    app_log(f"Web interface serving at http://localhost:{HTTP_PORT}")
+    app_log(f"Serving files from {BUNDLE_DIR}")
+    threading.Thread(target=httpd.serve_forever, name="http", daemon=True).start()
 
 
-async def main() -> None:
-    """Start the HTTP/SSE services and run the Twitch listener indefinitely."""
-    global main_loop, audio_enabled, audio_player, speech_queue
+async def main(argv: list[str] | None = None, console: bool = True) -> None:
+    """Start the HTTP/SSE services and run the Twitch listener indefinitely.
+
+    ``argv`` defaults to the command line. The desktop app passes ``[]``
+    (its own flags are not the engine's) and ``console=False``: there is no
+    terminal prompt to read keys from inside the app window.
+    """
+    global main_loop, audio_enabled, audio_player, speech_queue, resume_watcher
 
     parser = argparse.ArgumentParser(description="Twitch TTS engine with host audio")
     parser.add_argument(
@@ -1831,14 +1848,14 @@ async def main() -> None:
         action="store_true",
         help="force host-audio playback even when config.json disables it",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     main_loop = asyncio.get_running_loop()
     main_loop.set_exception_handler(quiet_connection_errors)
 
     app_log("TTS engine starting...")
     load_user_voices()
-    threading.Thread(target=start_http_server, daemon=True).start()
+    start_http_server()
     # On eSpeak (the low-RAM choice) Piper is not preloaded: it would hold
     # its voice model in memory for a fallback that may never happen. It
     # still loads on demand if eSpeak ever fails.
@@ -1880,12 +1897,14 @@ async def main() -> None:
                 audio_enabled = True
                 speech_queue = queue.Queue(maxsize=QUEUE_SIZE)
                 app_log("Host audio enabled - the browser page is now a remote control")
-                start_console_controls()
+                if console:
+                    start_console_controls()
                 threading.Thread(
                     target=audio_worker, name="audio-worker", daemon=True
                 ).start()
 
-    power_events.ResumeWatcher(on_system_resume).start()
+    resume_watcher = power_events.ResumeWatcher(on_system_resume)
+    resume_watcher.start()
 
     server = await asyncio.start_server(handle_client, "127.0.0.1", STREAM_PORT)
     app_log(f"Chat stream serving at http://localhost:{STREAM_PORT}")
@@ -1897,6 +1916,38 @@ async def main() -> None:
             sse_heartbeat(),
             server.serve_forever(),
         )
+
+
+def shutdown() -> None:
+    """Release what main() started: ports, audio device, worker threads.
+
+    Call after main() has returned or been cancelled (its event loop closes
+    the SSE port and the Twitch socket). Safe to call more than once. The
+    desktop app calls it before restarting the engine in the same process,
+    so the next start can bind the same ports.
+    """
+    global http_server, audio_player, speech_queue, resume_watcher
+    if resume_watcher is not None:
+        resume_watcher.stop()
+        resume_watcher = None
+    server, http_server = http_server, None
+    if server is not None:
+        server.shutdown()  # waits for serve_forever() to return
+        server.server_close()
+    if speech_queue is not None:
+        try:
+            speech_queue.put_nowait(None)  # audio_worker exits
+        except queue.Full:
+            try:
+                speech_queue.get_nowait()
+                speech_queue.put_nowait(None)
+            except (queue.Empty, queue.Full):
+                pass
+        speech_queue = None
+    tts_executor.shutdown(wait=False)
+    player, audio_player = audio_player, None
+    if player is not None:
+        player.shutdown()
 
 
 if __name__ == "__main__":
@@ -1914,6 +1965,4 @@ if __name__ == "__main__":
     except KeyboardInterrupt:
         app_log("Process terminated.")
     finally:
-        tts_executor.shutdown(wait=False)
-        if audio_player is not None:
-            audio_player.shutdown()
+        shutdown()

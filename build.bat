@@ -19,6 +19,8 @@ if exist "espeak-ng\espeak-ng.exe" set "ESPEAK_DATA=--add-data espeak-ng;espeak-
   --add-data "config.example.json;." ^
   --add-data "LICENSE.md;." ^
   --add-data "THIRD-PARTY-SOFTWARE.md;." ^
+  --hidden-import app ^
+  --hidden-import engine_host ^
   --hidden-import cffi ^
   --hidden-import _cffi_backend ^
   --hidden-import pystray._win32 ^

@@ -1,0 +1,48 @@
+name: Tests
+
+# Unit tests plus a desktop-app smoke test on Linux and Windows: the window
+# and the engine must run in one process.
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Linux desktop packages (Tk, a virtual display, eSpeak NG)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q xvfb espeak-ng
+      - name: Install dependencies
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            python -m pip install -r requirements-linux.txt psutil
+          else
+            python -m pip install -r requirements.txt psutil
+          fi
+      - name: Unit tests
+        run: python -m unittest discover -s tests -t . -v
+      - name: Smoke test, one process (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python tools/smoke_one_process.py
+      - name: Smoke test, one process (Windows)
+        if: runner.os == 'Windows'
+        run: python tools/smoke_one_process.py
