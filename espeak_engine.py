@@ -7,7 +7,9 @@ exist. Optional: everything degrades to ``available() == False`` when the
 ``espeak-ng`` (or older ``espeak``) program is not installed.
 
 eSpeak NG runs as a separate program (GPL-3.0); this module only calls it,
-so nothing GPL is linked into the app.
+so nothing GPL is linked into the app. The Windows exe carries a copy of
+the program and its data in ``espeak-ng/`` (see build.bat), so it works
+there without installing eSpeak NG.
 """
 
 from __future__ import annotations
@@ -16,6 +18,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import threading
 
 DEFAULT_VOICE = "en-us"
@@ -31,6 +34,19 @@ _WINDOWS_PATHS = (
     r"C:\Program Files\eSpeak NG\espeak-ng.exe",
     r"C:\Program Files (x86)\eSpeak NG\espeak-ng.exe",
 )
+
+
+
+def _bundled_dir() -> str | None:
+    """The copy of eSpeak NG shipped inside the Windows exe, if any."""
+    if os.name != "nt":
+        return None
+    roots = [getattr(sys, "_MEIPASS", None), os.path.dirname(os.path.abspath(sys.executable))]
+    for root in roots:
+        if root and os.path.isfile(os.path.join(root, "espeak-ng", "espeak-ng.exe")):
+            return os.path.join(root, "espeak-ng")
+    return None
+
 
 _voices_cache: list[dict] | None = None
 _voices_lock = threading.Lock()
@@ -49,7 +65,22 @@ def executable() -> str | None:
         for path in _WINDOWS_PATHS:
             if os.path.isfile(path):
                 return path
+        bundled = _bundled_dir()
+        if bundled:
+            return os.path.join(bundled, "espeak-ng.exe")
     return None
+
+
+def _command(exe: str) -> list[str]:
+    """``exe`` plus the data path when it is the bundled copy.
+
+    An installed eSpeak NG finds its data through the registry; the bundled
+    one has no registry entry, so point it at the folder next to it.
+    """
+    folder = os.path.dirname(exe)
+    if os.path.isdir(os.path.join(folder, "espeak-ng-data")) and folder == _bundled_dir():
+        return [exe, f"--path={folder}"]
+    return [exe]
 
 
 def available() -> bool:
@@ -102,7 +133,7 @@ def list_voices() -> list[dict]:
     if exe is None:
         return []
     out = subprocess.run(
-        [exe, "--voices"],
+        _command(exe) + ["--voices"],
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -148,7 +179,7 @@ def synthesize(text: str, voice: str = DEFAULT_VOICE, rate: int = DEFAULT_RATE) 
     rate = max(80, min(450, int(rate)))
     proc = subprocess.run(
         # -b 1: stdin is UTF-8. --stdout: write a WAV file to stdout.
-        [exe, "--stdout", "-b", "1", "-v", voice, "-s", str(rate)],
+        _command(exe) + ["--stdout", "-b", "1", "-v", voice, "-s", str(rate)],
         input=text.encode("utf-8"),
         capture_output=True,
         timeout=30,

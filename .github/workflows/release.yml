@@ -21,6 +21,23 @@ jobs:
           python -m venv .venv
           .venv\Scripts\python -m pip install --upgrade pip
           .venv\Scripts\python -m pip install -r requirements.txt
+      - name: Fetch eSpeak NG to bundle
+        shell: pwsh
+        run: |
+          # Official 1.52.0 installer, pinned by hash. An administrative
+          # install only unpacks the files; nothing is installed.
+          $url = "https://github.com/espeak-ng/espeak-ng/releases/download/1.52.0/espeak-ng.msi"
+          Invoke-WebRequest $url -OutFile espeak-ng.msi
+          $hash = (Get-FileHash espeak-ng.msi -Algorithm SHA256).Hash
+          if ($hash -ne "7F673C709EA5DD579D3B5EBB98688CC575328A6AB7438D2BC405B88CEDAEAFB9") { throw "espeak-ng.msi hash mismatch: $hash" }
+          $out = Join-Path $PWD "espeak-msi"
+          Start-Process msiexec.exe -ArgumentList "/a", "espeak-ng.msi", "/qn", "TARGETDIR=$out" -Wait
+          $exe = Get-ChildItem $out -Recurse -Filter espeak-ng.exe | Select-Object -First 1
+          if (-not $exe) { throw "espeak-ng.exe not found in the MSI" }
+          if (-not (Test-Path (Join-Path $exe.DirectoryName "espeak-ng-data"))) { throw "espeak-ng-data missing next to espeak-ng.exe" }
+          Copy-Item $exe.DirectoryName espeak-ng -Recurse
+          Get-ChildItem espeak-ng | Format-Table Name, Length
+          & espeak-ng\espeak-ng.exe --path=espeak-ng --version
       - name: Unit tests
         run: .venv\Scripts\python -m unittest discover -s tests -t . -v
       - name: Build exe
@@ -47,6 +64,25 @@ jobs:
             $type = "$($r.Headers['Content-Type'])"
             if ($type -ne "audio/wav" -or $r.RawContentLength -lt 10000) { throw "Piper TTS failed: $type, $($r.RawContentLength) bytes" }
             "Piper OK: $type, $($r.RawContentLength) bytes"
+            # Bundled eSpeak NG (no install on the runner).
+            if ($cfg.tts_modes -notcontains "espeak") { throw "eSpeak NG missing from the exe (tts_modes: $($cfg.tts_modes))" }
+            Invoke-RestMethod -Method Post "$api/api/voice" -ContentType "application/json" -Body '{"mode":"espeak"}' | Out-Null
+            $r = Invoke-WebRequest -UseBasicParsing "$api/api/tts?text=espeak%20smoke%20test"
+            $type = "$($r.Headers['Content-Type'])"
+            if ($type -ne "audio/wav" -or $r.RawContentLength -lt 10000) { throw "eSpeak NG TTS failed: $type, $($r.RawContentLength) bytes" }
+            "eSpeak NG OK: $type, $($r.RawContentLength) bytes"
+            # Windows SAPI in-process, when the runner has voices.
+            $voices = @(Invoke-RestMethod "$api/api/voices?mode=system")
+            "SAPI voices: $($voices.Count)"
+            if ($voices.Count -gt 0) {
+              Invoke-RestMethod -Method Post "$api/api/voice" -ContentType "application/json" -Body '{"mode":"system"}' | Out-Null
+              $r = Invoke-WebRequest -UseBasicParsing "$api/api/tts?text=sapi%20smoke%20test"
+              $type = "$($r.Headers['Content-Type'])"
+              if ($type -ne "audio/wav" -or $r.RawContentLength -lt 10000) { throw "SAPI TTS failed: $type, $($r.RawContentLength) bytes" }
+              "SAPI OK: $type, $($r.RawContentLength) bytes"
+              $backend = (Invoke-RestMethod "$api/api/config").system_backend
+              if ($backend -ne "com") { throw "in-process SAPI fell back to PowerShell" }
+            }
           } finally {
             Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
           }
