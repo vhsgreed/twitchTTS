@@ -32,6 +32,7 @@ import urllib.request
 import webbrowser
 from tkinter import messagebox, ttk
 
+import espeak_engine
 from config import get_config_path
 
 VERSION = "0.4.0"
@@ -57,6 +58,8 @@ if _piper_installed():
 if os.name == "nt":
     # Windows SAPI voices exist only on Windows; hide on other OSes.
     MODE_LABELS["System (offline)"] = "system"
+if espeak_engine.available():
+    MODE_LABELS["eSpeak NG (offline, light)"] = "espeak"
 MODE_LABELS["Neural (edge-tts)"] = "edge"
 MODE_KEYS = {key: label for label, key in MODE_LABELS.items()}
 # Next to the executable when frozen (PyInstaller), next to this file otherwise.
@@ -607,11 +610,17 @@ class TwitchTTSShell:
                 ttk.Checkbutton(general_tab, variable=close_to_tray_var))
 
         # ---- Voice: engine first, then a voice from that engine's list.
-        # Each engine keeps its own voice (tts_voice / piper_voice / system_voice).
-        voice_keys = {"edge": "tts_voice", "piper": "piper_voice", "system": "system_voice"}
+        # Each engine keeps its own voice
+        # (tts_voice / piper_voice / system_voice / espeak_voice).
+        voice_keys = {
+            "edge": "tts_voice", "piper": "piper_voice",
+            "system": "system_voice", "espeak": "espeak_voice",
+        }
         chosen = {mode: str(cfg.get(key) or "") for mode, key in voice_keys.items()}
         if not chosen["piper"]:
             chosen["piper"] = "en_US-joe-medium"
+        if not chosen["espeak"]:
+            chosen["espeak"] = espeak_engine.DEFAULT_VOICE
         start_mode = cfg.get("tts_mode", "edge")
         engine_var = tk.StringVar(value=MODE_KEYS.get(start_mode, next(iter(MODE_LABELS))))
         engine_box = ttk.Combobox(
@@ -650,16 +659,20 @@ class TwitchTTSShell:
                 options.append(label)
             if mode == "system":
                 options.insert(0, "(system default)")
-            voice_box.config(values=options, state="normal" if mode == "piper" else "readonly")
+            # Piper: type a name to download it. eSpeak: type a variant
+            # such as en-us+f3 (female 3).
+            editable = mode in ("piper", "espeak")
+            voice_box.config(values=options, state="normal" if editable else "readonly")
             want = chosen.get(mode, "")
             label = next((lb for lb, n in by_label.items() if n == want), None)
             if label is None and mode == "edge" and options:
                 label = next((lb for lb in options if lb.startswith("en-US-JennyNeural")), options[0])
             voice_var.set(label or want or ("(system default)" if mode == "system" else ""))
-            voice_hint.config(
-                text="Type any Piper voice name to download it (e.g. en_GB-alba-medium)."
-                if mode == "piper" else ""
-            )
+            hints = {
+                "piper": "Type any Piper voice name to download it (e.g. en_GB-alba-medium).",
+                "espeak": "Lightest engine. Add +f1..+f5 or +m1..+m7 for other voices (e.g. en-us+f3).",
+            }
+            voice_hint.config(text=hints.get(mode, ""))
 
         engine_box.bind("<<ComboboxSelected>>", show_engine)
 
@@ -776,6 +789,7 @@ class TwitchTTSShell:
                 "tts_mode": current_mode["key"] or "edge",
                 "tts_voice": chosen["edge"] or cfg.get("tts_voice", "en-US-JennyNeural"),
                 "system_voice": chosen["system"],
+                "espeak_voice": chosen["espeak"].strip() or espeak_engine.DEFAULT_VOICE,
                 "piper_voice": chosen["piper"].strip() or "en_US-joe-medium",
                 "command_prefix": prefix_var.get().strip() or "!tts",
                 "require_prefix": require_prefix_var.get(),

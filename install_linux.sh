@@ -3,7 +3,21 @@
 #   - Desktop: runs the full tray app (needs a display).
 #   - Headless server: installs a systemd user service for the engine only;
 #     audio plays in the browser UI (http://localhost:8080/index.html).
+#
+# Usage: ./install_linux.sh [--light]
+#   --light  For machines with little memory: skip Piper (neural voices,
+#            ~150 MB+ in RAM with onnxruntime) and speak with eSpeak NG
+#            only (a few MB, no model to load).
 set -euo pipefail
+
+LIGHT=0
+for arg in "$@"; do
+    case "$arg" in
+        --light) LIGHT=1 ;;
+        -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
+        *) echo "Unknown option: $arg (try --help)"; exit 2 ;;
+    esac
+done
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VENV_DIR="${TWITCHTTS_VENV:-$HOME/.local/share/twitchtts/venv}"
@@ -27,7 +41,32 @@ echo "==> Creating virtualenv at $VENV_DIR"
 # which has no right-click menu.
 python3 -m venv --system-site-packages "$VENV_DIR"
 "$VENV_DIR/bin/pip" install --upgrade pip >/dev/null
-"$VENV_DIR/bin/pip" install -r "$REPO_DIR/requirements-linux.txt"
+if [ "$LIGHT" = 1 ]; then
+    echo "==> Light install: leaving out Piper (eSpeak NG will speak)"
+    "$VENV_DIR/bin/pip" uninstall -y piper-tts >/dev/null 2>&1 || true
+    grep -v '^piper-tts' "$REPO_DIR/requirements-linux.txt" \
+        | "$VENV_DIR/bin/pip" install -r /dev/stdin
+else
+    "$VENV_DIR/bin/pip" install -r "$REPO_DIR/requirements-linux.txt"
+fi
+
+# eSpeak NG: free, open-source, classic (non-neural) voice. Tiny RAM use,
+# works offline; the low-memory engine and Piper's fallback on Linux.
+if ! command -v espeak-ng >/dev/null 2>&1 && ! command -v espeak >/dev/null 2>&1; then
+    echo "==> Installing espeak-ng (lightweight offline voice)"
+    if command -v apt-get >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+        sudo apt-get install -y espeak-ng >/dev/null 2>&1 || echo "    (could not install espeak-ng)"
+    elif command -v dnf >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+        sudo dnf install -y espeak-ng >/dev/null 2>&1 || echo "    (could not install espeak-ng)"
+    elif command -v pacman >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+        sudo pacman -S --noconfirm espeak-ng >/dev/null 2>&1 || echo "    (could not install espeak-ng)"
+    else
+        echo "    Install it with your package manager, e.g.: sudo apt-get install espeak-ng"
+    fi
+fi
+if [ "$LIGHT" = 1 ] && ! command -v espeak-ng >/dev/null 2>&1 && ! command -v espeak >/dev/null 2>&1; then
+    echo "    Without espeak-ng the light install can only use edge-tts (online)."
+fi
 
 # Tray menu: PyGObject + GTK3 (system packages, not pip-installable).
 if command -v apt-get >/dev/null 2>&1 && ! python3 -c "import gi; gi.require_version('Gtk','3.0')" 2>/dev/null; then
