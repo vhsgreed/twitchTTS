@@ -1211,6 +1211,13 @@ def _run_engine_only() -> None:
 
 
 def main() -> None:
+    if "--piper-worker" in sys.argv:
+        # Piper's helper process (see piper_engine): frozen builds re-run
+        # this executable for it, as for the engine.
+        import piper_engine
+
+        piper_engine.worker_main()
+        return
     if "--engine" in sys.argv:
         _run_engine_only()
         return
