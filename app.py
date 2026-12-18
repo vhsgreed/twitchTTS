@@ -34,6 +34,7 @@ import edge_tts
 import announce
 import espeak_engine
 import piper_engine
+import power_events
 from config import get_config_dir, get_config_path, load_config, save_config
 from emotes import fetch_emote_names
 from sanitize import sanitize_chat_text
@@ -190,6 +191,20 @@ try:
     IRC_PORT = int(os.environ.get("TWITCHTTS_IRC_PORT", "6667"))
 except ValueError:
     IRC_PORT = 6667
+
+# Liveness of the Twitch connection. After sleep or a network change the
+# socket is often half-open: reads never fail and never return, and the
+# engine went silent until restarted. With no line from Twitch for
+# IRC_IDLE_SECONDS the listener sends its own PING; no answer within
+# IRC_PONG_SECONDS means the link is dead and it reconnects.
+IRC_CONNECT_TIMEOUT = 15.0
+IRC_POLL_SECONDS = 5.0
+IRC_IDLE_SECONDS = 60.0
+IRC_PONG_SECONDS = 15.0
+IRC_RETRY_SECONDS = 5.0
+# The live connection, so a wake-up can drop or check it from outside the
+# read loop. Only touched on the event loop.
+irc_link: dict = {"writer": None, "last_rx": 0.0, "ping_sent_at": None}
 
 
 # Each engine keeps its own voice: names are engine-specific, so switching
@@ -947,8 +962,79 @@ async def twitch_listener() -> None:
         try:
             await _listen_to_twitch_chat()
         except Exception as exc:
-            app_log(f"IRC connection lost ({exc}). Reconnecting in 5 seconds...", level="warn")
-            await asyncio.sleep(5)
+            reason = str(exc) or type(exc).__name__
+            app_log(
+                f"IRC connection lost ({reason}). Reconnecting in {IRC_RETRY_SECONDS:g} seconds...",
+                level="warn",
+            )
+            await asyncio.sleep(IRC_RETRY_SECONDS)
+
+
+def send_irc_ping() -> bool:
+    """Ask Twitch to answer now; the read loop drops the link if it does not.
+
+    Event loop only. Returns False when there is no live connection.
+    """
+    writer = irc_link["writer"]
+    if writer is None or writer.is_closing():
+        return False
+    if irc_link["ping_sent_at"] is None:
+        irc_link["ping_sent_at"] = asyncio.get_running_loop().time()
+        writer.write(b"PING :tmi.twitch.tv\r\n")
+    return True
+
+
+def drop_irc_connection() -> None:
+    """Close the Twitch socket so the listener reconnects at once. Event loop only."""
+    writer = irc_link["writer"]
+    if writer is not None:
+        close_writer(writer)
+
+
+def on_system_resume(kind: str, detail: str) -> None:
+    """Recover after sleep, hibernate or unlock. Called from watcher threads.
+
+    After a real sleep the Twitch socket is dead, so it is dropped and
+    reopened right away. After an unlock the machine kept running, so the
+    link is only checked with a PING. Both reopen the audio device, which
+    Windows may have switched or lost meanwhile.
+    """
+    if kind == power_events.RESUME:
+        app_log(f"Woke up ({detail}): reconnecting to Twitch and reopening audio")
+    else:
+        app_log(f"{detail}: checking the Twitch connection and reopening audio")
+    if audio_player is not None:
+        audio_player.request_reset()
+    if main_loop is not None and main_loop.is_running():
+        action = drop_irc_connection if kind == power_events.RESUME else send_irc_ping
+        main_loop.call_soon_threadsafe(action)
+
+
+async def read_irc_line(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> bytes:
+    """Return the next line from Twitch, raising when the link has gone quiet.
+
+    Wakes every IRC_POLL_SECONDS to check the link, so a PING asked for from
+    outside (send_irc_ping) is noticed without waiting out the idle time.
+    """
+    loop = asyncio.get_running_loop()
+    while True:
+        try:
+            line = await asyncio.wait_for(reader.readline(), timeout=IRC_POLL_SECONDS)
+        except asyncio.TimeoutError:
+            now = loop.time()
+            sent = irc_link["ping_sent_at"]
+            if sent is not None:
+                if now - sent > IRC_PONG_SECONDS:
+                    raise ConnectionError(
+                        f"no reply from Twitch for {int(now - irc_link['last_rx'])} seconds"
+                    ) from None
+            elif now - irc_link["last_rx"] > IRC_IDLE_SECONDS:
+                send_irc_ping()
+                await writer.drain()
+            continue
+        irc_link["last_rx"] = loop.time()
+        irc_link["ping_sent_at"] = None
+        return line
 
 
 def parse_irc_line(line: str) -> dict:
@@ -1034,8 +1120,23 @@ def join_message(channel: str) -> bytes:
 
 async def _listen_to_twitch_chat() -> None:
     """Read Twitch IRC, filter eligible messages, and publish chat events."""
-    reader, writer = await asyncio.open_connection(IRC_HOST, IRC_PORT)
+    reader, writer = await asyncio.wait_for(
+        asyncio.open_connection(IRC_HOST, IRC_PORT), timeout=IRC_CONNECT_TIMEOUT
+    )
+    irc_link["writer"] = writer
+    irc_link["last_rx"] = asyncio.get_running_loop().time()
+    irc_link["ping_sent_at"] = None
+    try:
+        await _read_twitch_chat(reader, writer)
+    finally:
+        if irc_link["writer"] is writer:
+            irc_link["writer"] = None
+            irc_link["ping_sent_at"] = None
+        close_writer(writer)
 
+
+async def _read_twitch_chat(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+    """Join the channel and handle chat lines until the link fails."""
     # Request IRCv3 tags so Twitch tells us the exact emote character ranges.
     writer.write(b"CAP REQ :twitch.tv/tags\r\n")
     writer.write(b"NICK justinfan12345\r\n")
@@ -1048,7 +1149,7 @@ async def _listen_to_twitch_chat() -> None:
     app_log(f"Connected anonymously to #{TWITCH_CHANNEL} (tags enabled)")
 
     while True:
-        line = await reader.readline()
+        line = await read_irc_line(reader, writer)
         if not line:
             raise ConnectionError("IRC connection closed")
 
@@ -1704,6 +1805,7 @@ async def main() -> None:
                     volume=audio_state["volume"],
                     muted=audio_state["muted"],
                     queue_size=QUEUE_SIZE,
+                    log=lambda message: app_log(message, level="warn"),
                 )
             except Exception as exc:
                 app_log(f"Could not initialize audio device: {exc}", level="warn")
@@ -1722,6 +1824,8 @@ async def main() -> None:
                 threading.Thread(
                     target=audio_worker, name="audio-worker", daemon=True
                 ).start()
+
+    power_events.ResumeWatcher(on_system_resume).start()
 
     server = await asyncio.start_server(handle_client, "127.0.0.1", STREAM_PORT)
     app_log(f"Chat stream serving at http://localhost:{STREAM_PORT}")
