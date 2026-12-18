@@ -8,6 +8,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- Piper voice picker: Options > Voice has a "Voice quality" menu (Extra low,
+  Low, Medium, High, each with its number of voices) and lists that
+  quality's voices with their download size and which are installed. The
+  picked voice downloads when you save, even with `piper_auto_download`
+  off. The list comes from the piper-voices catalog, cached for a day
+  (`GET /api/piper/catalog`).
+
 - eSpeak NG engine (`tts_mode: "espeak"`): a free, open-source, classic
   (non-neural) voice that needs a few MB of RAM only while speaking. For
   Linux, where Windows SAPI does not exist, and low-memory machines. Shown
