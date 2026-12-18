@@ -12,6 +12,8 @@
   "tts_fallback": true,
   "piper_voice": "en_US-joe-medium",
   "piper_auto_download": true,
+  "espeak_voice": "en-us",
+  "espeak_rate": 175,
   "close_to_tray": true,
   "announce_first_chatters": true,
   "announce_template": "{user} joined the chat and says:",

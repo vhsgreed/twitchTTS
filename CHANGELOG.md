@@ -6,6 +6,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- eSpeak NG engine (`tts_mode: "espeak"`): a free, open-source, classic
+  (non-neural) voice that needs a few MB of RAM only while speaking. For
+  Linux, where Windows SAPI does not exist, and low-memory machines. Shown
+  as "eSpeak NG (offline, light)" when `espeak-ng` is installed; settings
+  `espeak_voice` (`en-us`) and `espeak_rate` (175 wpm).
+- `install_linux.sh` installs `espeak-ng`, and `--light` skips Piper so the
+  app speaks with eSpeak NG only.
+
+### Changed
+
+- Fallback order is Piper, Windows SAPI, eSpeak NG, edge-tts. A Linux
+  install without Piper starts on eSpeak NG instead of the cloud voice.
+- On eSpeak NG the Piper voice is not preloaded for fallback.
+
 ## [0.4.0] - 2026-12-16
 
 ### Added
