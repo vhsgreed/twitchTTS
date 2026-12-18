@@ -149,10 +149,12 @@ text to Microsoft. With `tts_fallback` on, that also happens when every
 local engine fails; turn it off to stay fully offline.
 
 On a low-memory PC, pick **System** (Windows) or **eSpeak NG** (Linux or
-Windows). On eSpeak NG the Piper voice is never preloaded, even with
-fallback on: it loads only if eSpeak itself fails. On **System**, turn
-`tts_fallback` off, or the Piper voice is loaded as well so it is ready if
-needed.
+Windows). Only the engine you picked is in memory, and on Piper only one
+voice model. Fallback engines load only when the active engine actually
+fails, and a Piper model loaded that way is unloaded again once the active
+engine works. Switching engines unloads the old one and holds the chat
+queue until the new one is ready; no messages are dropped. edge-tts, once
+used, stays loaded until the app restarts (Python cannot unload it).
 
 ## Lightweight voice (eSpeak NG)
 

@@ -145,3 +145,20 @@ def list_voices() -> list[dict]:
 def synthesize(text: str, voice: str) -> bytes:
     """Speak ``text`` with ``voice`` (empty = Windows default); WAV bytes."""
     return _run(_speak, text, voice or "")
+
+
+def close() -> None:
+    """Release the SAPI voice and its thread when another engine takes over.
+
+    The next ``synthesize`` or ``list_voices`` starts a fresh thread.
+    """
+    global _executor
+    executor, _executor = _executor, None
+    if executor is None:
+        return
+    try:
+        # COM objects are released on the thread that created them.
+        executor.submit(_state.clear).result(timeout=10.0)
+    except Exception:  # noqa: BLE001 - best effort; the thread exits anyway
+        pass
+    executor.shutdown(wait=False)
