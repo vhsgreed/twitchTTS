@@ -1,6 +1,6 @@
 ﻿"""Standalone tray shell for the Twitch TTS Engine (Windows primary).
 
-Runs the engine (``app.py``) as a local subprocess and provides:
+Runs the engine (``app.py``) on a thread of this same process and provides:
 
 * a system tray icon whose color reflects engine state
   (green = ok, red = error, grey = offline) with an
@@ -8,8 +8,9 @@ Runs the engine (``app.py``) as a local subprocess and provides:
 * a simple native window (mute, skip, voice, volume, now playing, log);
 * minimize-to-tray: closing the window keeps the engine running.
 
-When frozen with PyInstaller the same executable re-runs itself with
-``--engine`` to host the engine.
+One process holds the window, the tray icon and the engine, so there is
+one Python interpreter in memory instead of two. ``--engine`` runs only the
+engine, with no window (headless use and the release smoke test).
 """
 
 from __future__ import annotations
@@ -18,14 +19,13 @@ import importlib.util
 import json
 import os
 import queue
-import re
 import signal
-import subprocess
 import sys
 import tempfile
 import threading
 import time
 import tkinter as tk
+import traceback
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -33,7 +33,8 @@ import webbrowser
 from tkinter import messagebox, ttk
 
 import espeak_engine
-from config import get_config_path
+from config import get_config_path, load_config
+from engine_host import EngineHost
 
 VERSION = "0.4.0"
 # Main window title. The Windows single-instance guard finds the running
@@ -86,15 +87,9 @@ def _read_config() -> dict:
         return {}
 
 
-def engine_command() -> list[str]:
-    if getattr(sys, "frozen", False):
-        return [sys.executable, "--engine"]
-    return [sys.executable, os.path.join(BASE_DIR, "app.py")]
-
-
 class TwitchTTSShell:
     def __init__(self) -> None:
-        self.engine: subprocess.Popen | None = None
+        self.engine = EngineHost(log=self._engine_output)
         self.state = "offline"
         self.muted = False
         self.close_to_tray = True
@@ -105,6 +100,7 @@ class TwitchTTSShell:
         self._voice_by_label: dict[str, str] = {}
 
         self._build_window()
+        self._show_thread_crashes()
         self._build_tray()
         self._start_engine()
         threading.Thread(target=self._poll_status, daemon=True).start()
@@ -306,23 +302,11 @@ class TwitchTTSShell:
     # ---------------------------------------------------------------- engine
     def _start_engine(self) -> None:
         self._log("Starting engine...")
-        flags = 0
-        if os.name == "nt":
-            flags = subprocess.CREATE_NO_WINDOW
-        self.engine = subprocess.Popen(
-            engine_command(),
-            cwd=BASE_DIR,
-            stdin=subprocess.DEVNULL,  # engine's console prompt must not grab the terminal
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            creationflags=flags,
-            preexec_fn=_die_with_parent if sys.platform.startswith("linux") else None,
-        )
-        threading.Thread(target=self._engine_reader, daemon=True).start()
-        # Re-read config: the engine creates config.json from the example.
+        try:
+            load_config()  # first run: create config.json from the example
+        except (OSError, ValueError):
+            pass
+        self.engine.start()
         cfg = _read_config()
         self.port = int(cfg.get("http_port", 8080))
         self.stream_port = int(cfg.get("stream_port", 8081))
@@ -337,16 +321,31 @@ class TwitchTTSShell:
         else:
             self.root.protocol("WM_DELETE_WINDOW", self.exit_app)
 
-    def _engine_reader(self) -> None:
-        assert self.engine is not None and self.engine.stdout is not None
-        for line in self.engine.stdout:
-            stripped = line.rstrip()
-            # app_log() lines arrive over SSE too; only surface unexpected
-            # stdout here (tracebacks, warnings) to avoid double logging.
-            if re.match(r"^\[\d{2}:\d{2}:\d{2}\] ", stripped):
-                continue
-            self.log_queue.put(stripped)
-        self.log_queue.put("[engine exited]")
+    def _engine_output(self, line: str) -> None:
+        """Engine messages that do not arrive over SSE (crash tracebacks)."""
+        self.log_queue.put(line)
+
+    def _show_thread_crashes(self) -> None:
+        """Show uncaught errors from engine threads in the log pane.
+
+        The engine used to be a child process whose stderr fed this pane;
+        in one process its threads' tracebacks would only reach a terminal
+        (and nowhere at all in the windowed exe).
+        """
+        previous = threading.excepthook
+
+        def hook(args) -> None:
+            if args.exc_type is not SystemExit:
+                name = args.thread.name if args.thread is not None else "?"
+                self.log_queue.put(f"[error in thread {name}]")
+                for line in traceback.format_exception(
+                    args.exc_type, args.exc_value, args.exc_traceback
+                ):
+                    for part in line.rstrip().splitlines():
+                        self.log_queue.put(part)
+            previous(args)
+
+        threading.excepthook = hook
 
     def _api(self, path: str, timeout: float = 4.0) -> dict | None:
         try:
@@ -371,13 +370,13 @@ class TwitchTTSShell:
     # ------------------------------------------------------------- statusing
     def _poll_status(self) -> None:
         while not self._stop.is_set():
-            if self.engine is not None and self.engine.poll() is not None:
+            if not self.engine.running:
                 self._set_state("offline")
                 self.root.after(0, lambda: self.status_label.config(text="● offline", foreground="#8c8c8c"))
             else:
                 status = self._api("/api/status")
-                if status is None and self.engine is not None:
-                    # Process alive but API not listening yet: still booting.
+                if status is None:
+                    # Engine thread alive but API not listening yet: booting.
                     self._set_state("starting")
                     self.root.after(0, lambda: self.status_label.config(text="● starting…", foreground="#d2a01e"))
                 elif status is None:
@@ -527,15 +526,18 @@ class TwitchTTSShell:
         self.voice_var.set(name)
 
     def _restart_engine(self) -> None:
-        """Stop the engine subprocess and start it again (picks up config)."""
-        if self.engine is not None and self.engine.poll() is None:
-            self.engine.terminate()
-            try:
-                self.engine.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                self.engine.kill()
+        """Stop the engine and start it again in place (picks up config)."""
         self._log("Restarting engine...")
-        self._start_engine()
+
+        def work() -> None:
+            if self.engine.stop():
+                self.root.after(0, self._start_engine)
+            else:
+                self.log_queue.put("[engine did not stop in time; restart skipped]")
+
+        # Stopping waits for the engine to release its ports and audio
+        # device; keep the window responsive meanwhile.
+        threading.Thread(target=work, name="engine-restart", daemon=True).start()
 
     def _open_options(self) -> None:
         """Options window: edit config.json from the GUI instead of by hand."""
@@ -1003,12 +1005,8 @@ class TwitchTTSShell:
         if self._stop.is_set():
             return  # already shutting down (menu + signal, double click)
         self._stop.set()
-        if self.engine is not None and self.engine.poll() is None:
-            self.engine.terminate()
-            try:
-                self.engine.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                self.engine.kill()
+        # Release the audio device and ports; daemon threads end with us.
+        self.engine.stop(timeout=3)
         try:
             self.tray.stop()
         except Exception:
@@ -1070,14 +1068,6 @@ def _pystray_backend_ok(name: str) -> bool:
         return True
     except (ImportError, ValueError):
         return False
-
-
-def _die_with_parent() -> None:
-    """Linux: SIGTERM the engine when the shell process dies for any reason."""
-    import ctypes
-
-    PR_SET_PDEATHSIG = 1
-    ctypes.CDLL("libc.so.6", use_errno=True).prctl(PR_SET_PDEATHSIG, signal.SIGTERM)
 
 
 _SINGLE_INSTANCE_MUTEX = None
@@ -1157,7 +1147,7 @@ def _claim_single_instance(action: str = "open") -> bool:
     instance is already active (its window was brought to the front and
     this process should exit). Windows uses a named mutex, other systems a
     lock file. The guard must not affect ``--engine`` subprocesses, so it
-    is only called from the tray-shell path in ``main()``.
+    is only called from the window path in ``main()``.
     """
     global _SINGLE_INSTANCE_MUTEX
     if os.name != "nt":
@@ -1198,30 +1188,31 @@ def _claim_single_instance(action: str = "open") -> bool:
         return True
 
 
+def _run_engine_only() -> None:
+    """``--engine``: the engine alone, no window or tray (headless, CI)."""
+    sys.argv = [arg for arg in sys.argv if arg != "--engine"]
+    from memtrim import set_process_name
+
+    # Before importing app, so the engine's worker threads inherit it.
+    set_process_name("twitchtts-core")
+    import app
+
+    if hasattr(signal, "SIGTERM"):
+        # Treat terminate() like Ctrl+C so cleanup runs.
+        signal.signal(signal.SIGTERM, signal.default_int_handler)
+    try:
+        import asyncio
+
+        asyncio.run(app.main())
+    except KeyboardInterrupt:
+        pass
+    finally:
+        app.shutdown()
+
+
 def main() -> None:
     if "--engine" in sys.argv:
-        # Strip our flag before importing app: its argparse runs at import
-        # time and would reject the unknown argument.
-        sys.argv = [arg for arg in sys.argv if arg != "--engine"]
-        from memtrim import set_process_name
-
-        # Before importing app, so the engine's worker threads inherit it.
-        set_process_name("twitchtts-core")
-        import app
-
-        if hasattr(signal, "SIGTERM"):
-            # Treat terminate() from the shell like Ctrl+C so cleanup runs.
-            signal.signal(signal.SIGTERM, signal.default_int_handler)
-        try:
-            import asyncio
-
-            asyncio.run(app.main())
-        except KeyboardInterrupt:
-            pass
-        finally:
-            app.tts_executor.shutdown(wait=False)
-            if app.audio_player is not None:
-                app.audio_player.shutdown()
+        _run_engine_only()
         return
     action = _requested_action()
     if not _claim_single_instance(action):
@@ -1230,6 +1221,8 @@ def main() -> None:
         sys.exit(0)  # nothing running, nothing to quit
     from memtrim import set_process_name
 
+    # One process now: name it before anything starts threads, so the
+    # engine's workers (onnxruntime's included) inherit the name.
     set_process_name("twitchtts")
     TwitchTTSShell().run()
 

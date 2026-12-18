@@ -91,6 +91,10 @@ jobs:
           } finally {
             Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
           }
+      - name: Smoke test (window and engine in one process)
+        run: |
+          .venv\Scripts\python -m pip install psutil
+          .venv\Scripts\python tools\smoke_one_process.py dist\twitchTTS.exe
       - uses: actions/upload-artifact@v4
         with:
           name: twitchTTS-windows

@@ -1,12 +1,11 @@
 name: Tests
 
-# Unit tests and an engine memory report on Windows and Linux for every
-# pull request and push to master.
+# Run unit tests, desktop smoke tests and engine memory reports on Linux and Windows.
 
 on:
-  pull_request:
   push:
     branches: [master]
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -24,17 +23,28 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Install eSpeak NG (Linux)
+      - name: Linux desktop packages (Tk, a virtual display, eSpeak NG)
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y espeak-ng
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q xvfb espeak-ng
       - name: Install dependencies
+        shell: bash
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt psutil
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            python -m pip install -r requirements-linux.txt psutil
+          else
+            python -m pip install -r requirements.txt psutil
+          fi
       - name: Unit tests
-        env:
-          SDL_AUDIODRIVER: dummy
-        run: python -m unittest discover -s tests -v
+        run: python -m unittest discover -s tests -t . -v
+      - name: Smoke test, one process (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python tools/smoke_one_process.py
+      - name: Smoke test, one process (Windows)
+        if: runner.os == 'Windows'
+        run: python tools/smoke_one_process.py
       - name: Engine memory per engine
         env:
           SDL_AUDIODRIVER: dummy

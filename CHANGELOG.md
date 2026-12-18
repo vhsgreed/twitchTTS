@@ -46,6 +46,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   starting a PowerShell process (and the .NET runtime) for every message.
   If COM fails, the app logs it once and goes back to PowerShell.
   `/api/config` reports which one is in use as `system_backend`.
+- The desktop app runs the window and the engine in one process instead of
+  starting the engine as a second Python process, which saves that
+  interpreter's memory (on Linux about 95 MB in two processes became about
+  79 MB in one). "Save & Restart" restarts the engine in place. The engine's
+  API, its ports and the headless `python app.py` service are unchanged;
+  `--engine` still runs the engine alone without a window.
 
 ### Fixed
 
@@ -72,8 +78,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   the app.
 - Only the 2 most recently used Piper voices stay loaded (60-120 MB each),
   so `!voice` switching no longer piles up voices.
-- Linux: the processes are named `twitchtts` (window) and `twitchtts-core`
-  (engine) in top, htop and System Monitor instead of `python3`.
+- Linux: the app is named `twitchtts` (and the headless engine
+  `twitchtts-core`) in top, htop and System Monitor instead of `python3`.
 
 ## [0.4.0] - 2026-12-16
 
