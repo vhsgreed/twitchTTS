@@ -9,8 +9,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Changed
 
 - Smaller Windows exe: the offline engines are downloads you choose
-  instead of being inside the exe (105 MB in 0.5.0). Piper's runtime
-  (piper-tts, onnxruntime, numpy, ~37 MB), its Arabic/Hebrew/Lithuanian
+  instead of being inside the exe (105 MB in 0.5.0, now 27 MB). Piper's runtime
+  (piper-tts, onnxruntime, numpy, ~36 MB), its Arabic/Hebrew/Lithuanian
   data (~25 MB) and eSpeak NG (~12 MB) are published as zips next to the
   exe in each release, built reproducibly so an update re-downloads an
   engine only when it changed.

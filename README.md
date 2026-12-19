@@ -84,7 +84,7 @@ you use:
 
 | Download | Size | What for |
 |---|---|---|
-| Piper engine | ~37 MB | Natural offline voices (needs at least one voice) |
+| Piper engine | ~36 MB | Natural offline voices (needs at least one voice) |
 | Each Piper voice | 20-120 MB | One voice in one language and quality |
 | Piper Arabic, Hebrew and Lithuanian support | ~25 MB | Fetched with the first voice in those languages |
 | eSpeak NG | ~12 MB | Light robotic voice in 100+ languages |
