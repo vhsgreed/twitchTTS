@@ -7,9 +7,9 @@ exist. Optional: everything degrades to ``available() == False`` when the
 ``espeak-ng`` (or older ``espeak``) program is not installed.
 
 eSpeak NG runs as a separate program (GPL-3.0); this module only calls it,
-so nothing GPL is linked into the app. The Windows exe carries a copy of
-the program and its data in ``espeak-ng/`` (see build.bat), so it works
-there without installing eSpeak NG.
+so nothing GPL is linked into the app. The Windows exe downloads a copy of
+the program and its data as the "espeak" pack (see packs.py) when the user
+picks it, so it works there without installing eSpeak NG.
 """
 
 from __future__ import annotations
@@ -38,9 +38,15 @@ _WINDOWS_PATHS = (
 
 
 def _bundled_dir() -> str | None:
-    """The copy of eSpeak NG shipped inside the Windows exe, if any."""
+    """The copy of eSpeak NG the Windows exe downloaded (or, in older
+    builds, carried inside the exe), if any."""
     if os.name != "nt":
         return None
+    import packs
+
+    downloaded = packs.program_dir("espeak")
+    if downloaded and (downloaded / "espeak-ng.exe").is_file():
+        return str(downloaded)
     roots = [getattr(sys, "_MEIPASS", None), os.path.dirname(os.path.abspath(sys.executable))]
     for root in roots:
         if root and os.path.isfile(os.path.join(root, "espeak-ng", "espeak-ng.exe")):

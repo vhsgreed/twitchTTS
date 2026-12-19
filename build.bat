@@ -9,29 +9,12 @@ if exist ".venv\Scripts\python.exe" (
     set "PY=python"
 )
 %PY% -m pip install --upgrade pyinstaller
-REM eSpeak NG ships inside the exe when espeak-ng\espeak-ng.exe (with its
-REM espeak-ng-data folder) is present; the release workflow puts it there.
-set "ESPEAK_DATA="
-if exist "espeak-ng\espeak-ng.exe" set "ESPEAK_DATA=--add-data espeak-ng;espeak-ng"
-%PY% -m PyInstaller --noconfirm --clean --onefile --windowed --name twitchTTS ^
-  --add-data "index.html;." ^
-  --add-data "styles.css;." ^
-  --add-data "config.example.json;." ^
-  --add-data "LICENSE.md;." ^
-  --add-data "THIRD-PARTY-SOFTWARE.md;." ^
-  --hidden-import app ^
-  --hidden-import engine_host ^
-  --hidden-import cffi ^
-  --hidden-import _cffi_backend ^
-  --hidden-import pystray._win32 ^
-  --hidden-import piper_tts.espeakbridge ^
-  --hidden-import comtypes.client ^
-  %ESPEAK_DATA% ^
-  --collect-data piper_tts ^
-  --collect-binaries piper_tts ^
-  --collect-binaries onnxruntime ^
-  --exclude-module piper_tts.train ^
-  --exclude-module torch ^
-  twitchtts_app.py
+REM twitchTTS.spec leaves the offline engines out of the exe and writes them
+REM as download packs to dist\packs (Piper; eSpeak NG when espeak-ng\ holds
+REM espeak-ng.exe, which the release workflow puts there). The exe downloads
+REM the ones the user picks on first launch. For the old all-in-one exe:
+REM   set TWITCHTTS_BUNDLE_ALL=1
+%PY% -m PyInstaller --noconfirm --clean twitchTTS.spec || exit /b 1
 echo.
 echo Built: dist\twitchTTS.exe
+if exist dist\packs echo Packs: dist\packs

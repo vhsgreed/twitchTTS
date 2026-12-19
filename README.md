@@ -70,10 +70,34 @@ message from the window or the tray icon.
 ### Standalone exe (recommended)
 
 Download `twitchTTS.exe` from the [latest release](https://github.com/vhsgreed/twitchTTS/releases)
-and run it. First launch creates `config.json` in `%APPDATA%\TwitchTTS`;
-open the window and use **Options...** to set your channel. It also
-downloads the default Piper voice (~60 MB); until that finishes, messages
-are spoken with the built-in Windows voice.
+and run it. First launch creates `config.json` in `%APPDATA%\TwitchTTS`
+and asks which offline voices to download (see
+[Downloads](#downloads-engines-and-voices)); until they arrive, messages are
+spoken with the built-in Windows voice. Then use **Options...** to set your
+channel.
+
+### Downloads: engines and voices
+
+The exe holds only the app, the Windows voices and the Microsoft online
+voices. The offline engines are separate downloads, so you fetch only what
+you use:
+
+| Download | Size | What for |
+|---|---|---|
+| Piper engine | ~36 MB | Natural offline voices (needs at least one voice) |
+| Each Piper voice | 20-120 MB | One voice in one language and quality |
+| Piper Arabic, Hebrew and Lithuanian support | ~25 MB | Fetched with the first voice in those languages |
+| eSpeak NG | ~12 MB | Light robotic voice in 100+ languages |
+
+On first launch the **Choose your voices** window ticks the Piper engine and
+the default voice; pick a language to tick other voices, or **Skip** to use
+the built-in voices only. Change it any time with **Downloads...** in the
+main window or **Options... > Voice > Manage downloads**: tick to download,
+untick to delete. Each download is checked before it is kept: engines
+against the SHA-256 built into the exe, voices against the size and MD5 in
+the piper-voices catalog. Engines live in `%APPDATA%\TwitchTTS\engines`,
+voices in `%APPDATA%\TwitchTTS\piper-voices`. When you update the exe, the
+engines you had are fetched again only if they changed.
 
 ### Linux
 
@@ -207,8 +231,8 @@ robotic, but are clear at chat speed.
 
 - **Linux**: `install_linux.sh` installs it (`apt`, `dnf` or `pacman`), or
   run `sudo apt install espeak-ng` yourself.
-- **Windows**: the `twitchTTS.exe` release includes eSpeak NG, so it is
-  under Engine with nothing to install. From source, install the `.msi`
+- **Windows**: tick eSpeak NG in **Downloads...** (~12 MB, the official
+  1.52.0 Windows build) and it appears under Engine. From source, install the `.msi`
   from the [eSpeak NG releases](https://github.com/espeak-ng/espeak-ng/releases);
   the app finds it in `Program Files`.
 
@@ -221,9 +245,10 @@ Updating keeps the engine already set in your `config.json`.
 ## Offline voices (Piper)
 
 Piper runs on the CPU (about 0.15 s for a 100-character message on a
-laptop-class CPU) and needs no internet once its voice is downloaded. The
-first start downloads `piper_voice` (~60 MB) into `piper-voices/` next to
-`config.json`. To change voice, open **Options... > Voice**, set Engine to
+laptop-class CPU) and needs no internet once its voice is downloaded. Voices
+go into `piper-voices/` next to `config.json`: the Windows exe asks which
+on first launch, and a source or Linux install downloads `piper_voice`
+(~60 MB) on first start. To change voice, open **Options... > Voice**, set Engine to
 Piper, pick a **Voice quality** (Extra low, Low, Medium, High; each shows
 how many voices it has), then a voice: the list shows each model's size and
 which ones are installed. The voice downloads when you save. Smaller
@@ -401,13 +426,17 @@ while away from the screen.
 
 SSE events: `log`, `voices`, `voice`, `chat`, `now_playing`, `control`.
 API routes (loopback-only): `/api/voices`, `/api/tts`, `/api/config` (GET/POST),
-`/api/status`, `/api/control`, `/api/voice`, `/api/twitch/status` (GET),
-`/api/twitch/login`, `/api/twitch/logout`, `/api/twitch/test` (POST).
+`/api/status`, `/api/control`, `/api/voice`, `/api/piper/catalog`,
+`/api/packs` (GET: downloadable engines and their state; POST
+`{"install": ["piper", "espeak"]}` downloads them in the background),
+`/api/twitch/status` (GET), `/api/twitch/login`, `/api/twitch/logout`,
+`/api/twitch/test` (POST).
 
 ## License
 
-Source code: MIT — see [LICENSE.md](LICENSE.md). The Windows exe bundles
-piper-tts (GPL-3.0-or-later) and is therefore distributed under the GPL-3.0.
+Source code: MIT — see [LICENSE.md](LICENSE.md). The Windows exe no longer
+contains piper-tts; the Piper engine download (GPL-3.0-or-later) and the
+eSpeak NG download (GPL-3.0-or-later) are distributed under the GPL-3.0.
 Bundled dependencies and their licenses are listed in
 [THIRD-PARTY-SOFTWARE.md](THIRD-PARTY-SOFTWARE.md).
 

@@ -13,6 +13,7 @@ twitch_auth.json.tmp
 dist/
 build/
 *.spec
+!twitchTTS.spec
 %temp%/
 piper-voices/
 

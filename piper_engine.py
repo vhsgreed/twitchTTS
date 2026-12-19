@@ -9,6 +9,7 @@ first use.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import io
 import json
@@ -107,12 +108,22 @@ def resolve(voice: str | None, preferred: str = DEFAULT_VOICE) -> str | None:
     return installed[0] if installed else None
 
 
+# Piper needs extra language data (the "piper-languages" pack in the
+# Windows exe) for these: Arabic diacritics, Hebrew niqqud, Lithuanian stress.
+LANGUAGE_PACK_FAMILIES = ("ar", "he", "lt")
+LANGUAGE_PACK = "piper-languages"
+
+
+def needs_language_pack(name: str) -> bool:
+    return str(name).split("_", 1)[0] in LANGUAGE_PACK_FAMILIES
+
+
 def parse_catalog(data: dict, installed: set[str] | None = None) -> list[dict]:
     """voices.json from piper-voices to a list of downloadable voices.
 
-    Each entry: name, locale (en-US), quality, size_mb (the .onnx model),
-    installed and a label. Names that ``ensure_voice`` cannot fetch are
-    skipped. Sorted by quality (smallest first), then name.
+    Each entry: name, locale (en-US), language (English), quality, size_mb
+    (the .onnx model), installed and a label. Names that ``ensure_voice``
+    cannot fetch are skipped. Sorted by quality (smallest first), then name.
     """
     installed = installed or set()
     voices = []
@@ -128,12 +139,18 @@ def parse_catalog(data: dict, installed: set[str] | None = None) -> list[dict]:
                 size = int(meta.get("size_bytes") or 0)
         size_mb = round(size / 1e6) if size else None
         locale = key.split("-", 1)[0].replace("_", "-")
+        lang = info.get("language") if isinstance(info.get("language"), dict) else {}
+        language = str(lang.get("name_english") or locale)
+        country = lang.get("country_english")
+        if country:
+            language = f"{language} ({country})"
         mark = " (installed)" if key in installed else ""
         size_text = f", {size_mb} MB" if size_mb else ""
         voices.append(
             {
                 "name": key,
                 "locale": locale,
+                "language": language,
                 "quality": quality,
                 "size_mb": size_mb,
                 "installed": key in installed,
@@ -180,14 +197,77 @@ def catalog(log=None) -> list[dict]:
         quality = match.group("quality") if match else "medium"
         voices.append(
             {"name": name, "locale": name.split("-", 1)[0].replace("_", "-"),
-             "quality": quality, "size_mb": None, "installed": True,
+             "language": name.split("-", 1)[0].replace("_", "-"), "quality": quality, "size_mb": None, "installed": True,
              "label": f"{name} (installed)"}
         )
     return voices
 
 
-def ensure_voice(name: str = DEFAULT_VOICE, log=None) -> bool:
-    """Download a voice if it is missing. Returns True when it is installed."""
+def _cached_catalog() -> dict:
+    try:
+        data = json.loads((voices_dir() / "voices.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def expected_files(name: str, data: dict | None = None) -> dict[str, dict]:
+    """Size and MD5 of a voice's files from the catalog, by extension.
+
+    ``{".onnx": {"size_bytes": .., "md5_digest": ..}, ".onnx.json": {..}}``;
+    empty when the catalog does not list the voice.
+    """
+    info = (data if data is not None else _cached_catalog()).get(name)
+    result: dict[str, dict] = {}
+    if not isinstance(info, dict):
+        return result
+    for path, meta in (info.get("files") or {}).items():
+        if not isinstance(meta, dict):
+            continue
+        for ext in (".onnx.json", ".onnx"):
+            if str(path).endswith(ext):
+                result[ext] = meta
+                break
+    return result
+
+
+class ChecksumError(RuntimeError):
+    """A downloaded voice file does not match the catalog."""
+
+
+def _fetch_checked(url: str, dest: Path, meta: dict | None, progress=None) -> None:
+    """Download ``url`` to ``dest`` via a .part file, checking size and MD5."""
+    tmp = dest.with_name(dest.name + ".part")
+    digest = hashlib.md5(usedforsecurity=False)
+    size = int((meta or {}).get("size_bytes") or 0)
+    done = 0
+    req = urllib.request.Request(url, headers={"User-Agent": "twitchTTS"})
+    try:
+        with urllib.request.urlopen(req, timeout=60) as resp, open(tmp, "wb") as out:
+            total = size or int(resp.headers.get("Content-Length") or 0)
+            while chunk := resp.read(1 << 20):
+                out.write(chunk)
+                digest.update(chunk)
+                done += len(chunk)
+                if progress:
+                    progress(done, total)
+        if size and done != size:
+            raise ChecksumError(f"{dest.name}: got {done} bytes, expected {size}")
+        md5 = str((meta or {}).get("md5_digest") or "").lower()
+        if md5 and digest.hexdigest() != md5:
+            raise ChecksumError(f"{dest.name}: checksum mismatch, download discarded")
+        os.replace(tmp, dest)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def ensure_voice(name: str = DEFAULT_VOICE, log=None, progress=None) -> bool:
+    """Download a voice if it is missing. Returns True when it is installed.
+
+    Each file is checked against the size and MD5 that the piper-voices
+    catalog lists for it, and kept only when both match. ``progress(done,
+    total)`` follows the model download.
+    """
     match = _VOICE_RE.match(name or "")
     if not match:
         raise ValueError(f"Not a Piper voice name: {name!r} (like en_US-joe-medium)")
@@ -203,23 +283,52 @@ def ensure_voice(name: str = DEFAULT_VOICE, log=None) -> bool:
             "name": match.group("name"),
             "quality": match.group("quality"),
         }
+        expected = expected_files(name)
+        if not expected:
+            catalog(log=log)  # first run, or a voice newer than the cached list
+            expected = expected_files(name)
+        if not expected and log:
+            log(f"Piper voice {name} is not in the voice list; downloading it unchecked.")
         if log:
             log(f"Downloading Piper voice {name}...")
         # Config first, model last: a voice counts as installed only once
         # both files exist, and each lands via an atomic rename.
         for ext in (".onnx.json", ".onnx"):
             dest = folder / f"{name}{ext}"
-            tmp = dest.with_name(dest.name + ".part")
-            req = urllib.request.Request(
-                _URL.format(ext=ext, **args), headers={"User-Agent": "twitchTTS"}
-            )
-            with urllib.request.urlopen(req, timeout=60) as resp, open(tmp, "wb") as out:
-                while chunk := resp.read(1 << 20):
-                    out.write(chunk)
-            os.replace(tmp, dest)
+            url = _URL.format(ext=ext, **args)
+            try:
+                _fetch_checked(url, dest, expected.get(ext), progress if ext == ".onnx" else None)
+            except ChecksumError:
+                # The cached list may predate a re-upload: refresh it, retry once.
+                fresh = _refetch_catalog(log)
+                meta = expected_files(name, fresh).get(ext)
+                if not meta or meta == expected.get(ext):
+                    raise
+                _fetch_checked(url, dest, meta, progress if ext == ".onnx" else None)
         if log:
             log(f"Piper voice {name} installed in {folder}")
         return True
+
+
+def _refetch_catalog(log=None) -> dict:
+    path = voices_dir() / "voices.json"
+    try:
+        os.utime(path, (0, 0))  # mark stale so catalog() fetches it again
+    except OSError:
+        pass
+    catalog(log=log)
+    return _cached_catalog()
+
+
+def remove_voice(name: str) -> None:
+    """Delete an installed voice's files."""
+    if not _VOICE_RE.match(name or ""):
+        raise ValueError(f"Not a Piper voice name: {name!r}")
+    with _download_lock:
+        if name in loaded_voices():
+            unload_all()
+        for ext in (".onnx", ".onnx.json"):
+            (voices_dir() / f"{name}{ext}").unlink(missing_ok=True)
 
 
 def _load_lean(model_path: str):
