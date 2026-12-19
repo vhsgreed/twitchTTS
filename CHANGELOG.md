@@ -6,6 +6,34 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Smaller Windows exe: the offline engines are downloads you choose
+  instead of being inside the exe (105 MB in 0.5.0). Piper's runtime
+  (piper-tts, onnxruntime, numpy, ~37 MB), its Arabic/Hebrew/Lithuanian
+  data (~25 MB) and eSpeak NG (~12 MB) are published as zips next to the
+  exe in each release, built reproducibly so an update re-downloads an
+  engine only when it changed.
+
+### Added
+
+- "Choose your voices" window on first launch: tick the engines and the
+  Piper voices (per language, with sizes) to download, or skip and use the
+  built-in voices. **Downloads...** in the main window and Options > Voice
+  > Manage downloads reopen it to add or delete engines and voices.
+- Downloads are verified before they are kept: engines against the SHA-256
+  in the exe's `packs.json`, Piper voices against the size and MD5 in the
+  piper-voices catalog. Engine zips cannot write outside their folder.
+- `GET /api/packs` and `POST /api/packs {"install": [...]}` for headless
+  installs.
+- `twitchTTS.spec` replaces the PyInstaller command line in `build.bat`;
+  `TWITCHTTS_BUNDLE_ALL=1` builds the old all-in-one exe.
+
+### Fixed
+
+- Engine restart and other callbacks from worker threads no longer rely on
+  `root.after` from another thread, which does nothing with Tcl/Tk 9.
+
 ## [0.5.0] - 2026-12-18
 
 ### Added
