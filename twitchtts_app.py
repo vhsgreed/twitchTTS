@@ -1042,6 +1042,13 @@ class TwitchTTSShell:
                 account_var.set(text)
             sign_out_btn.config(state="normal" if status.get("signed_in") else "disabled")
 
+        def show_account_if_open(status: dict | None) -> None:
+            try:
+                if win.winfo_exists():
+                    show_account(status)
+            except tk.TclError:
+                pass
+
         def poll_account() -> None:
             try:
                 if not win.winfo_exists():
@@ -1051,10 +1058,7 @@ class TwitchTTSShell:
 
             def work() -> None:
                 status = self._api("/api/twitch/status")
-                try:
-                    win.after(0, show_account, status)
-                except (tk.TclError, RuntimeError):
-                    pass
+                self._on_tk(show_account_if_open, status)
 
             threading.Thread(target=work, daemon=True).start()
             try:
@@ -1070,7 +1074,7 @@ class TwitchTTSShell:
                     cfg["twitch_client_id"] = wanted
                 result = self._post_json("/api/twitch/login", {})
                 if result and result.get("error"):
-                    win.after(0, account_var.set, f"Could not start sign-in: {result['error']}")
+                    self._on_tk(account_var.set, f"Could not start sign-in: {result['error']}")
 
             account_var.set("Asking Twitch for a sign-in code...")
             threading.Thread(target=work, daemon=True).start()
