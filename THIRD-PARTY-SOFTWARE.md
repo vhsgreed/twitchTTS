@@ -21,8 +21,9 @@ accordance with their terms.
 [eSpeak NG](https://github.com/espeak-ng/espeak-ng) (**GPL-3.0-or-later**)
 is an optional engine. The app runs the separate `espeak-ng` program,
 without linking to it. On Linux the user installs it from their package
-manager. The Windows exe carries an unmodified copy of the official eSpeak
-NG 1.52.0 Windows build (program, library and voice data) from
+manager. On Windows it is an optional download (`twitchTTS-espeak-win64.zip`
+on each release): an unmodified copy of the official eSpeak NG 1.52.0
+Windows build (program, library and voice data) from
 [its release](https://github.com/espeak-ng/espeak-ng/releases/tag/1.52.0);
 its source code is available there under GPL-3.0-or-later.
 
@@ -33,14 +34,20 @@ Piper voice models are downloaded at runtime, not bundled. Each has its own
 dataset license (see its `MODEL_CARD` on Hugging Face); the default
 `en_US-joe-medium` is CC0.
 
-## GPL notice (Windows exe)
+## GPL notice (Windows downloads)
 
-The `twitchTTS.exe` release binary bundles piper-tts, which is licensed
-under the GNU GPL v3 or later. The binary as a whole is therefore
-distributed under the terms of the GPL-3.0; this project's own source code
-remains MIT-licensed. The complete corresponding source is this repository
-plus the unmodified upstream packages listed above. Running from source
-without piper-tts installed involves no GPL code.
+`twitchTTS.exe` does not contain piper-tts or eSpeak NG. They are optional
+downloads published next to it on each release:
+
+- `twitchTTS-piper-win64.zip` and `twitchTTS-piper-languages-win64.zip`
+  hold piper-tts (GPL-3.0-or-later, with espeak-ng data), ONNX Runtime
+  (MIT) and NumPy (BSD-3-Clause), unmodified as published on PyPI. The
+  Piper download is distributed under the terms of the GPL-3.0.
+- `twitchTTS-espeak-win64.zip` holds eSpeak NG (GPL-3.0-or-later).
+
+The complete corresponding source is this repository plus the unmodified
+upstream packages listed above; this project's own source code remains
+MIT-licensed.
 
 - GPL-3.0: <https://www.gnu.org/licenses/gpl-3.0.txt>
 

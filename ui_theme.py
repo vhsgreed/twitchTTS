@@ -398,6 +398,24 @@ def apply(root: tk.Tk, choice: str | None = "auto") -> dict[str, tkfont.Font]:
     style.configure("Card.TNotebook", background=c["bg"])
 
     style.configure("TSeparator", background=c["border"])
+
+    # Group boxes, tables and progress bars (Downloads window).
+    style.configure("TLabelframe", background=c["bg"], bordercolor=c["border"],
+                    lightcolor=c["bg"], darkcolor=c["bg"], relief="solid", borderwidth=1)
+    style.configure("TLabelframe.Label", background=c["bg"], foreground=c["muted"],
+                    font=fonts["bold"])
+    style.configure("Treeview", background=c["surface"], fieldbackground=c["surface"],
+                    foreground=c["text"], bordercolor=c["border"], lightcolor=c["surface"],
+                    darkcolor=c["surface"], rowheight=round(24 * s))
+    style.map("Treeview", background=[("selected", c["accent"])],
+              foreground=[("selected", c["accent_text"]), ("disabled", c["disabled"])])
+    style.configure("Treeview.Heading", background=c["bg"], foreground=c["muted"],
+                    bordercolor=c["border"], lightcolor=c["bg"], darkcolor=c["bg"],
+                    relief="flat", font=fonts["small"], padding=(round(6 * s), round(4 * s)))
+    style.map("Treeview.Heading", background=[("active", c["hover"])])
+    style.configure("Horizontal.TProgressbar", background=c["accent"], troughcolor=c["border"],
+                    bordercolor=c["border"], lightcolor=c["accent"], darkcolor=c["accent"],
+                    thickness=round(6 * s))
     return fonts
 
 

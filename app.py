@@ -32,6 +32,7 @@ from pathlib import Path
 
 import announce
 import espeak_engine
+import packs
 import piper_engine
 import sapi_engine
 import power_events
@@ -153,8 +154,12 @@ def mode_unsupported(mode: str) -> str | None:
     if mode == "system" and os.name != "nt":
         return "System TTS mode is Windows-only"
     if mode == "piper" and not piper_engine.available():
+        if packs.get("piper"):
+            return "Piper is not downloaded (Options > Downloads)"
         return "Piper TTS is not installed (pip install piper-tts)"
     if mode == "espeak" and not espeak_engine.available():
+        if packs.get("espeak"):
+            return "eSpeak NG is not downloaded (Options > Downloads)"
         return "eSpeak NG is not installed (sudo apt install espeak-ng)"
     return None
 
@@ -831,11 +836,25 @@ def prepare_piper(download: bool = False) -> None:
     """
     if not piper_engine.available():
         return
+    # The desktop app's first-launch window is asking which voices to
+    # download: leave the choice (and the bandwidth) to the user.
+    auto = PIPER_AUTO_DOWNLOAD and not os.environ.get(packs.SETUP_PENDING_ENV)
     try:
+        if (
+            piper_engine.needs_language_pack(PIPER_VOICE)
+            and packs.get(piper_engine.LANGUAGE_PACK)
+            and not packs.is_installed(piper_engine.LANGUAGE_PACK)
+            and (auto or download)
+        ):
+            piper_engine.unload_all()  # the helper holds the pack's files open
+            packs.install(piper_engine.LANGUAGE_PACK, log=app_log)
         name = piper_engine.resolve(PIPER_VOICE, PIPER_VOICE)
-        if name != PIPER_VOICE and (PIPER_AUTO_DOWNLOAD or download):
+        if name != PIPER_VOICE and (auto or download):
             piper_engine.ensure_voice(PIPER_VOICE, log=app_log)
             name = PIPER_VOICE
+        if name is None and os.environ.get(packs.SETUP_PENDING_ENV):
+            app_log("No Piper voice yet: pick one in the voice setup window")
+            return
         if name is None:
             app_log(
                 "No Piper voice installed and piper_auto_download is off - "
@@ -1543,7 +1562,8 @@ def make_http_server(
             parsed = urllib.parse.urlparse(self.path)
             if (
                 parsed.path
-                in ("/api/tts", "/api/voices", "/api/piper/catalog", "/api/config", "/api/status")
+                in ("/api/tts", "/api/voices", "/api/piper/catalog", "/api/config", "/api/status",
+                    "/api/packs")
                 and self._reject_cross_origin()
             ):
                 return
@@ -1564,6 +1584,10 @@ def make_http_server(
                 except Exception as exc:  # noqa: BLE001
                     app_log(f"Failed to list Piper voices: {exc}", level="error")
                     self.send_error(500, "Failed to list Piper voices")
+                return
+            if parsed.path == "/api/packs":
+                # Downloadable engines (Windows exe) and their state.
+                self._send_json({"enabled": packs.enabled(), "packs": packs.status()})
                 return
             if parsed.path == "/api/status":
                 now = time.time()
@@ -1623,7 +1647,7 @@ def make_http_server(
                 return
             parsed = urllib.parse.urlparse(self.path)
             if (
-                parsed.path in ("/api/voice", "/api/control", "/api/config")
+                parsed.path in ("/api/voice", "/api/control", "/api/config", "/api/packs")
                 and self._reject_cross_origin()
             ):
                 return
@@ -1636,8 +1660,29 @@ def make_http_server(
             if parsed.path == "/api/config":
                 self._handle_config_save()
                 return
+            if parsed.path == "/api/packs":
+                self._handle_packs_request()
+                return
             self._read_json_body()
             self.send_error(404, "Not found")
+
+        def _handle_packs_request(self):
+            """{"install": [ids]}: download engine packs in the background.
+
+            Used by headless installs and the release smoke test; the
+            desktop app has its own window for this. GET /api/packs shows
+            progress. A newly installed engine is usable right away.
+            """
+            body = self._read_json_body()
+            ids = body.get("install") if isinstance(body, dict) else None
+            known = {p["id"] for p in packs.all_packs()}
+            if not isinstance(ids, list) or not ids or not set(ids) <= known:
+                self.send_error(400, f"Expected {{\"install\": [ids]}}, ids from {sorted(known)}")
+                return
+            if "piper" in ids or piper_engine.LANGUAGE_PACK in ids:
+                piper_engine.unload_all()
+            packs.install_in_background(list(ids), log=app_log)
+            self._send_json({"ok": True})
 
         def _handle_voices_request(self, parsed):
             """Voice list as JSON: the active engine's, or ?mode=edge|piper|system|espeak."""
