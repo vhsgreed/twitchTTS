@@ -50,7 +50,8 @@ message from the window or the tray icon.
 - **Automatic fallback** — when an engine fails, the message is spoken with
   the next one (Piper, then Windows SAPI, then eSpeak NG, then edge-tts)
   instead of dropped
-- **Desktop app (Windows, Linux)** — control panel with mute/skip, voice + engine selector,
+- **Desktop app (Windows, Linux)** — one light/dark look on Windows, KDE,
+  GNOME and XFCE that follows your system setting; control panel with mute/skip, voice + engine selector,
   volume, now-playing, live log, and an Options page for configuration
 - **Minimizable** to tray!
 - **Viewer voice command** — `!voice <name>` lets viewers pick their own
@@ -157,6 +158,7 @@ instead of by hand.
 | `cooldown_seconds` | `3` | Per-user cooldown between messages |
 | `max_chars` | `200` | Max accepted message length |
 | `close_to_tray` | `true` | Close button minimizes to tray |
+| `ui_theme` | `"auto"` | Window look: `auto` follows the system light/dark setting, or `light` / `dark` |
 | `announce_first_chatters` | `true` | Prefix a viewer's first message of the session with `announce_template` |
 | `announce_template` | `{user} joined the chat and says:` | `{user}` is the chatter's name |
 | `speak_names` | `auto` | `off`, `auto` (name read on speaker change while 2+ people chat) or `always` |

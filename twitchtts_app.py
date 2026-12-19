@@ -33,6 +33,7 @@ import webbrowser
 from tkinter import messagebox, ttk
 
 import espeak_engine
+import ui_theme
 from config import get_config_path, load_config
 from engine_host import EngineHost
 
@@ -166,8 +167,11 @@ class TwitchTTSShell:
         # className sets the X11 WM_CLASS (Tk normalises it to "Twitchtts");
         # the Linux .desktop launcher's StartupWMClass must match it so the
         # dock groups the window under the launcher icon.
+        ui_theme.enable_hidpi()
         self.root = tk.Tk(className="twitchtts")
         self.root.title(WINDOW_TITLE)
+        self.fonts = ui_theme.apply(self.root, _read_config().get("ui_theme", "auto"))
+        ui_theme.style_toplevel(self.root)
         try:
             from PIL import ImageTk
 
@@ -178,26 +182,71 @@ class TwitchTTSShell:
         # Final size is set after the widgets exist (see _fit_window).
         self.root.protocol("WM_DELETE_WINDOW", self.hide_window)
 
-        pad = {"padx": 8, "pady": 4}
-        frame = ttk.Frame(self.root, padding=8)
+        s = ui_theme.scale(self.root)
+        gap = round(12 * s)
+        small = round(6 * s)
+        frame = ttk.Frame(self.root, padding=(gap, gap, gap, small))
         frame.pack(fill="both", expand=True)
 
-        controls = ttk.Frame(frame)
-        controls.pack(fill="x", **pad)
-        self.mute_btn = ttk.Button(controls, text="Mute", command=self.toggle_mute, width=8)
-        self.mute_btn.pack(side="left", padx=(0, 6))
-        ttk.Button(controls, text="Skip", command=self.skip, width=8).pack(side="left", padx=(0, 12))
+        # Header: app name left, engine status right.
+        header = ttk.Frame(frame)
+        header.pack(fill="x")
+        ttk.Label(header, text="Twitch TTS", style="Title.TLabel").pack(side="left")
+        self.status_label = ttk.Label(header, text="● offline", style="Status.TLabel")
+        self.status_label.pack(side="right")
 
-        ttk.Label(controls, text="Engine:").pack(side="left")
+        # Now playing card.
+        card = ttk.Frame(frame, style="Card.TFrame", padding=(gap, round(10 * s)))
+        card.pack(fill="x", pady=(gap, 0))
+        top = ttk.Frame(card, style="CardInner.TFrame")
+        top.pack(fill="x")
+        ttk.Label(top, text="NOW PLAYING", style="Caption.TLabel").pack(side="left")
+        self.queue_label = ttk.Label(top, text="", style="CardMuted.TLabel")
+        self.queue_label.pack(side="right")
+        self.now_label = ttk.Label(
+            card, text="Waiting for chat…", style="NowPlaying.TLabel",
+            wraplength=round(460 * s), justify="left",
+        )
+        self.now_label.pack(anchor="w", fill="x", pady=(round(4 * s), 0))
+        card.bind("<Configure>", lambda e: self.now_label.config(wraplength=max(200, e.width - 2 * gap)))
+
+        # Playback: mute and skip, then volume.
+        playback = ttk.Frame(frame)
+        playback.pack(fill="x", pady=(gap, 0))
+        self.mute_btn = ttk.Button(playback, text="Mute", command=self.toggle_mute,
+                                   style="Accent.TButton", width=8)
+        self.mute_btn.pack(side="left")
+        ttk.Button(playback, text="Skip", command=self.skip, width=8).pack(side="left", padx=(small, 0))
+        self.volume_label = ttk.Label(playback, text="80%", width=4, anchor="e")
+        self.volume_label.pack(side="right")
+        self.volume_var = tk.DoubleVar(value=80)
+        self.volume_scale = ttk.Scale(
+            playback,
+            from_=0,
+            to=100,
+            orient="horizontal",
+            variable=self.volume_var,
+            command=self._volume_drag,
+        )
+        self.volume_scale.pack(side="right", fill="x", expand=True, padx=(gap, small))
+        ttk.Label(playback, text="Volume", style="Muted.TLabel").pack(side="right", padx=(gap * 2, 0))
+
+        # Engine and voice. Voice comes after Engine: its list depends on it.
+        picker = ttk.Frame(frame)
+        picker.pack(fill="x", pady=(gap, 0))
+        picker.columnconfigure(1, weight=1)
+        ttk.Label(picker, text="Engine", style="Muted.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(picker, text="Voice", style="Muted.TLabel").grid(
+            row=0, column=1, sticky="w", padx=(gap, 0))
         self.mode_var = tk.StringVar()
         self.mode_box = ttk.Combobox(
-            controls,
+            picker,
             textvariable=self.mode_var,
             state="readonly",
-            width=17,
+            width=22,
             values=list(MODE_LABELS.keys()),
         )
-        self.mode_box.pack(side="left", padx=6)
+        self.mode_box.grid(row=1, column=0, sticky="w", pady=(2, 0))
         self.mode_var.set(next(iter(MODE_LABELS)))
         if len(MODE_LABELS) < 2:
             # Only one engine on this OS: a one-item dropdown renders as an
@@ -205,73 +254,42 @@ class TwitchTTSShell:
             self.mode_box.config(state="disabled")
         self.mode_box.bind("<<ComboboxSelected>>", self._mode_selected)
 
-        # Voice comes after Engine: its list depends on the engine.
-        ttk.Label(controls, text="Voice:").pack(side="left")
         self.voice_var = tk.StringVar()
         self.voice_box = ttk.Combobox(
-            controls, textvariable=self.voice_var, state="readonly", width=28
+            picker, textvariable=self.voice_var, state="readonly", width=28
         )
-        self.voice_box.pack(side="left", padx=6)
+        self.voice_box.grid(row=1, column=1, sticky="ew", padx=(gap, 0), pady=(2, 0))
         self.voice_box.bind("<<ComboboxSelected>>", self._voice_selected)
 
-        body = ttk.Frame(frame)
-        body.pack(fill="both", expand=True, **pad)
-
-        # Packed before `left` so a narrow window squeezes the log, not the slider.
-        right = ttk.Frame(body)
-        right.pack(side="right", fill="y", padx=(10, 0))
-
-        left = ttk.Frame(body)
-        left.pack(side="left", fill="both", expand=True)
-
-        now = ttk.Frame(left)
-        now.pack(fill="x")
-        ttk.Label(now, text="Now Playing", font=("Segoe UI", 10, "bold")).pack(anchor="w")
-        self.now_label = ttk.Label(now, text="—", wraplength=440, justify="left")
-        self.now_label.pack(anchor="w", pady=(2, 0))
-        self.queue_label = ttk.Label(now, text="", foreground="#666666")
-        self.queue_label.pack(anchor="w")
-
-        log_frame = ttk.Frame(left)
-        log_frame.pack(fill="both", expand=True, pady=(6, 0))
-        self.log_text = tk.Text(log_frame, height=10, state="disabled", wrap="word")
+        # Activity log card.
+        ttk.Label(frame, text="Activity", style="Muted.TLabel").pack(anchor="w", pady=(gap, 2))
+        log_frame = ttk.Frame(frame, style="Card.TFrame", padding=1)
+        log_frame.pack(fill="both", expand=True)
+        self.log_text = tk.Text(log_frame, height=8, state="disabled", wrap="word")
+        ui_theme.style_text(self.log_text, self.fonts)
         self.log_text.pack(side="left", fill="both", expand=True)
         scroll = ttk.Scrollbar(log_frame, command=self.log_text.yview)
         scroll.pack(side="right", fill="y")
         self.log_text.config(yscrollcommand=scroll.set)
 
-        ttk.Label(right, text="Volume").pack()
-        self.volume_var = tk.DoubleVar(value=80)
-        self.volume_scale = ttk.Scale(
-            right,
-            from_=100,
-            to=0,
-            orient="vertical",
-            variable=self.volume_var,
-            command=self._volume_drag,
-        )
-        self.volume_scale.pack(fill="y", expand=True)
-        self.volume_label = ttk.Label(right, text="80%", width=5)
-        self.volume_label.pack(pady=(2, 0))
-
         bottom = ttk.Frame(frame)
-        bottom.pack(fill="x", padx=8, pady=(0, 4))
-        ttk.Button(bottom, text="About", command=self.about, width=8).pack(side="left")
-        self.status_label = ttk.Label(bottom, text="● offline", foreground="#8c8c8c")
-        self.status_label.pack(side="left", padx=(8, 0))
-        ttk.Button(bottom, text="Options...", command=self._open_options, width=10).pack(side="right")
+        bottom.pack(fill="x", pady=(small, 0))
+        ttk.Button(bottom, text="About", command=self.about, style="Link.TButton").pack(side="left")
+        ttk.Button(bottom, text="Options…", command=self._open_options).pack(side="right")
         self._fit_window()
 
     def _fit_window(self) -> None:
-        """Size the window to its widgets instead of a fixed 560 px.
+        """Size the window to its widgets instead of a fixed size.
 
         Linux Tk fonts are wider than Segoe UI on Windows, so a fixed width
         clipped the volume slider and the engine dropdown there.
         """
         self.root.update_idletasks()
-        width = max(560, self.root.winfo_reqwidth() + 24)  # a little slack
-        self.root.geometry(f"{width}x440")
-        self.root.minsize(width, 360)
+        s = ui_theme.scale(self.root)
+        width = max(round(600 * s), self.root.winfo_reqwidth() + 24)  # a little slack
+        height = max(round(520 * s), self.root.winfo_reqheight())
+        self.root.geometry(f"{width}x{height}")
+        self.root.minsize(width, round(420 * s))
 
     def hide_window(self) -> None:
         self.root.withdraw()
@@ -371,28 +389,29 @@ class TwitchTTSShell:
     def _poll_status(self) -> None:
         while not self._stop.is_set():
             if not self.engine.running:
-                self._set_state("offline")
-                self.root.after(0, lambda: self.status_label.config(text="● offline", foreground="#8c8c8c"))
+                state = "offline"
             else:
                 status = self._api("/api/status")
-                if status is None:
-                    # Engine thread alive but API not listening yet: booting.
-                    self._set_state("starting")
-                    self.root.after(0, lambda: self.status_label.config(text="● starting…", foreground="#d2a01e"))
-                elif status is None:
-                    self._set_state("offline")
-                    self.root.after(0, lambda: self.status_label.config(text="● offline", foreground="#8c8c8c"))
-                else:
-                    state = status.get("status", "error")
-                    self._set_state(state)
-                    text = {
-                        "ok": "● engine running",
-                        "starting": "● starting…",
-                        "error": "● error — check log",
-                    }.get(state, "● offline")
-                    color = {"ok": "#2ea043", "starting": "#d2a01e", "error": "#c83232"}.get(state, "#8c8c8c")
-                    self.root.after(0, lambda t=text, c=color: self.status_label.config(text=t, foreground=c))
+                # No answer while the engine thread is alive: still booting.
+                state = "starting" if status is None else status.get("status", "error")
+            self._set_state(state)
+            self.root.after(0, self._show_status, state)
             self._stop.wait(2.0)
+
+    def _show_status(self, state: str) -> None:
+        text = {
+            "ok": "● engine running",
+            "starting": "● starting…",
+            "error": "● error, see activity",
+        }.get(state, "● offline")
+        color = {"ok": "ok", "starting": "warn", "error": "error"}.get(state, "offline")
+        self.status_label.config(text=text, foreground=ui_theme.colors()[color])
+
+    def _show_muted(self) -> None:
+        self.mute_btn.config(
+            text="Unmute" if self.muted else "Mute",
+            style="Danger.TButton" if self.muted else "Accent.TButton",
+        )
 
     def _sse_reader(self) -> None:
         url = f"http://127.0.0.1:{self.stream_port}/"
@@ -436,13 +455,14 @@ class TwitchTTSShell:
 
     def _apply_control_event(self, evt: dict) -> None:
         if "queue" in evt:
-            self.queue_label.config(text=f"queue: {evt['queue']}")
+            n = int(evt["queue"] or 0)
+            self.queue_label.config(text=f"{n} in queue" if n else "")
         if "volume" in evt:
             self.volume_var.set(int(float(evt["volume"]) * 100))
             self.volume_label.config(text=f"{int(float(evt['volume']) * 100)}%")
         if "muted" in evt:
             self.muted = bool(evt["muted"])
-            self.mute_btn.config(text="Unmute" if self.muted else "Mute")
+            self._show_muted()
             self._refresh_tray()
 
     # -------------------------------------------------------------- controls
@@ -451,7 +471,7 @@ class TwitchTTSShell:
         # the SSE control events re-sync if the request failed.
         self._post("/api/control", {"action": "toggle_mute"})
         self.muted = not self.muted
-        self.mute_btn.config(text="Unmute" if self.muted else "Mute")
+        self._show_muted()
         self._refresh_tray()
 
     def skip(self) -> None:
@@ -546,6 +566,7 @@ class TwitchTTSShell:
         voices = self._api("/api/voices") or []
 
         win = tk.Toplevel(self.root)
+        ui_theme.style_toplevel(win)
         win.title("Twitch TTS Options")
         win.resizable(False, False)
         win.transient(self.root)
@@ -573,7 +594,7 @@ class TwitchTTSShell:
             tab_rows[tab].append((label, widget, hint))
 
         def hint_label(parent: tk.Widget, text: str = "") -> ttk.Label:
-            return ttk.Label(parent, text=text, foreground="#666666")
+            return ttk.Label(parent, text=text, style="Muted.TLabel")
 
         # ---- General
         channel_var = tk.StringVar(value=cfg.get("twitch_channel", ""))
@@ -610,6 +631,13 @@ class TwitchTTSShell:
         close_to_tray_var = tk.BooleanVar(value=bool(cfg.get("close_to_tray", True)))
         add_row(general_tab, "Close button minimizes to tray",
                 ttk.Checkbutton(general_tab, variable=close_to_tray_var))
+
+        theme_labels = {"Match system": "auto", "Light": "light", "Dark": "dark"}
+        theme_keys = {v: k for k, v in theme_labels.items()}
+        theme_var = tk.StringVar(value=theme_keys.get(str(cfg.get("ui_theme", "auto")), "Match system"))
+        add_row(general_tab, "Appearance",
+                ttk.Combobox(general_tab, textvariable=theme_var, state="readonly", width=16,
+                             values=list(theme_labels)))
 
         web_ui_var = tk.BooleanVar(value=bool(cfg.get("web_ui", False)))
         add_row(
@@ -825,7 +853,7 @@ class TwitchTTSShell:
 
         session_row = ttk.Frame(chat_tab)
         ttk.Button(session_row, text="Reset session", command=reset_session).pack(side="left")
-        ttk.Label(session_row, textvariable=session_var, foreground="#666666").pack(side="left", padx=(8, 0))
+        ttk.Label(session_row, textvariable=session_var, style="Muted.TLabel").pack(side="left", padx=(8, 0))
         add_row(chat_tab, "New stream, same app", session_row)
 
         # ---- Audio
@@ -864,12 +892,12 @@ class TwitchTTSShell:
                 "Most settings apply immediately; channel, ports and audio "
                 "device need a restart (Save & Restart applies everything now)."
             ),
-            foreground="#666666",
+            style="Muted.TLabel",
         ).pack(anchor="w", pady=(8, 0))
         ttk.Label(
             outer,
             text=f"Config file: {get_config_path()}",
-            foreground="#888888",
+            style="Muted.TLabel",
         ).pack(anchor="w", pady=(0, 6))
 
         def collect() -> dict:
@@ -888,6 +916,7 @@ class TwitchTTSShell:
                 "max_chars": int(float(maxchars_var.get() or 200)),
                 "special_users": special,
                 "close_to_tray": close_to_tray_var.get(),
+                "ui_theme": theme_labels.get(theme_var.get(), "auto"),
                 "web_ui": web_ui_var.get(),
                 "tts_fallback": fallback_var.get(),
                 "announce_first_chatters": announce_var.get(),
@@ -927,24 +956,35 @@ class TwitchTTSShell:
             threading.Thread(target=self._load_voices, daemon=True).start()
             return True
 
+        def after_save() -> None:
+            self.close_to_tray = close_to_tray_var.get()
+            self._apply_close_behavior()
+            self._apply_theme(theme_labels.get(theme_var.get(), "auto"))
+            win.destroy()
+
         def on_save() -> None:
             if save():
-                self.close_to_tray = close_to_tray_var.get()
-                self._apply_close_behavior()
-                win.destroy()
+                after_save()
 
         def on_save_restart() -> None:
             if save():
-                self.close_to_tray = close_to_tray_var.get()
-                self._apply_close_behavior()
-                win.destroy()
+                after_save()
                 self._restart_engine()
 
         btns = ttk.Frame(outer)
-        btns.pack(anchor="w", pady=(4, 0))
-        ttk.Button(btns, text="Save", command=on_save).pack(side="left", padx=(0, 6))
-        ttk.Button(btns, text="Save & Restart", command=on_save_restart).pack(side="left", padx=(0, 6))
-        ttk.Button(btns, text="Cancel", command=win.destroy).pack(side="left")
+        btns.pack(fill="x", pady=(4, 0))
+        ttk.Button(btns, text="Save", command=on_save, style="Accent.TButton").pack(side="right")
+        ttk.Button(btns, text="Save & Restart", command=on_save_restart).pack(side="right", padx=6)
+        ttk.Button(btns, text="Cancel", command=win.destroy).pack(side="right")
+
+    def _apply_theme(self, choice: str) -> None:
+        """Switch light/dark without a restart (ttk widgets follow the style)."""
+        if ui_theme.resolve_mode(choice) == ui_theme.mode():
+            return
+        self.fonts = ui_theme.apply(self.root, choice)
+        ui_theme.style_toplevel(self.root)
+        ui_theme.style_text(self.log_text, self.fonts)
+        self._show_status(self.state)
 
     def _open_license(self) -> None:
         license_path = os.path.join(BASE_DIR, "LICENSE.md")
@@ -974,6 +1014,7 @@ class TwitchTTSShell:
     def about(self, icon=None, item=None) -> None:
         self.root.deiconify()  # dialogs need a viewable parent (tray-only case)
         win = tk.Toplevel(self.root)
+        ui_theme.style_toplevel(win)
         win.title("About Twitch TTS Engine")
         win.resizable(False, False)
         win.transient(self.root)
@@ -982,7 +1023,7 @@ class TwitchTTSShell:
         frame = ttk.Frame(win, padding=16)
         frame.pack(fill="both", expand=True)
 
-        ttk.Label(frame, text="Twitch TTS Engine", font=("Segoe UI", 13, "bold")).pack()
+        ttk.Label(frame, text="Twitch TTS Engine", style="Title.TLabel").pack()
         ttk.Label(
             frame,
             text=(

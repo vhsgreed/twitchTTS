@@ -6,6 +6,19 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- Refreshed app window: one theme of its own (Twitch purple accent, light
+  and dark) that looks the same on Windows, KDE, GNOME, XFCE and macOS
+  instead of Tk's dated per-platform look. It follows the system's
+  light/dark setting; Options > General > Appearance (config `ui_theme`:
+  `auto`, `light`, `dark`) overrides it, applied without a restart. The
+  main window has a Now Playing card with the queue count, a horizontal
+  volume slider, a red Unmute button while muted, and the status in the
+  header. Sharp text on scaled Windows displays (DPI aware), and a dark
+  title bar on Windows 10/11 in dark mode. Still plain Tk: nothing added
+  to the exe and under 1 MB of memory.
+
 ## [0.5.0] - 2026-12-18
 
 ### Added

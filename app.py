@@ -1677,6 +1677,7 @@ def make_http_server(
                     "special_users": sorted(SPECIAL_USERS),
                     "cooldown_seconds": int(COOLDOWN_SECONDS),
                     "close_to_tray": bool(CONFIG.get("close_to_tray", True)),
+                    "ui_theme": str(CONFIG.get("ui_theme", "auto")),
                     "web_ui": WEB_UI_ENABLED,
                     "web_ui_active": web_ui_active(),
                     "max_chars": MAX_CHARS,
