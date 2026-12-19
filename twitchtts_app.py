@@ -41,7 +41,7 @@ from config import get_config_path, load_config, save_config
 from downloads_window import DownloadsWindow
 from engine_host import EngineHost
 
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 # Main window title. The Windows single-instance guard finds the running
 # window by this exact string, so keep both uses on this constant.
 WINDOW_TITLE = f"Twitch TTS Engine v{VERSION}"
