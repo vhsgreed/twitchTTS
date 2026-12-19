@@ -45,7 +45,7 @@ from announce import spoken_name
 
 # The app's Twitch client ID, from dev.twitch.tv/console (Client Type:
 # Public). A client ID is not a secret. Config "twitch_client_id" overrides.
-DEFAULT_CLIENT_ID = ""
+DEFAULT_CLIENT_ID = "bbbjxebjxeztbecrz5cdrthsmo4thr"
 
 ID_URL = os.environ.get("TWITCHTTS_TWITCH_ID_URL", "https://id.twitch.tv").rstrip("/")
 API_URL = os.environ.get("TWITCHTTS_TWITCH_API_URL", "https://api.twitch.tv").rstrip("/")
