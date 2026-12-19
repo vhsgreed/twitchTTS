@@ -6,6 +6,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Twitch alerts read aloud: follows, new subs, resubs (with message), gift
+  subs, bits (with message), raids and channel point redeems (with text),
+  each with its own on/off switch, editable wording and a Test button
+  (Options > Twitch alerts). Uses Twitch EventSub over a WebSocket after a
+  one-time "Sign in with Twitch" (device code, no client secret). Alert
+  sounds and animations stay in the streamer's OBS alert box. Gift subs are
+  read once per gift, and the chat copy of a cheer or redeem is not read a
+  second time.
+
+### Fixed
+
+- The engine no longer fails to import when the audio libraries are
+  missing (the `AudioPlayer | None` annotation was evaluated with
+  `AudioPlayer` set to `None`).
+
 ## [0.5.0] - 2026-12-18
 
 ### Added

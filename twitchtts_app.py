@@ -33,6 +33,7 @@ import webbrowser
 from tkinter import messagebox, ttk
 
 import espeak_engine
+import twitch_events
 from config import get_config_path, load_config
 from engine_host import EngineHost
 
@@ -367,6 +368,18 @@ class TwitchTTSShell:
         except (OSError, urllib.error.URLError):
             pass
 
+    def _post_json(self, path: str, payload: dict, timeout: float = 25.0) -> dict | None:
+        data = json.dumps(payload).encode("utf-8")
+        try:
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{self.port}{path}", data=data,
+                headers={"Content-Type": "application/json"}, method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except (OSError, urllib.error.URLError, json.JSONDecodeError):
+            return None
+
     # ------------------------------------------------------------- statusing
     def _poll_status(self) -> None:
         while not self._stop.is_set():
@@ -568,6 +581,7 @@ class TwitchTTSShell:
         voice_tab = make_tab("Voice")
         chat_tab = make_tab("Chat reading")
         audio_tab = make_tab("Audio")
+        alerts_tab = make_tab("Twitch alerts")
 
         def add_row(tab: tk.Widget, label: str, widget: tk.Widget, hint: tk.Widget | None = None) -> None:
             tab_rows[tab].append((label, widget, hint))
@@ -840,6 +854,128 @@ class TwitchTTSShell:
         add_row(audio_tab, "Audio queue size",
                 ttk.Spinbox(audio_tab, from_=1, to=500, textvariable=queue_var, width=8))
 
+        # ---- Twitch alerts: follows, subs, bits, raids, redeems (EventSub).
+        alerts_cfg = twitch_events.normalize_settings(cfg.get("twitch_events"))
+        alerts_on_var = tk.BooleanVar(value=alerts_cfg["enabled"])
+        add_row(alerts_tab, "Read Twitch alerts aloud", ttk.Checkbutton(alerts_tab, variable=alerts_on_var))
+
+        client_id_var = tk.StringVar(value=str(cfg.get("twitch_client_id") or ""))
+        account_var = tk.StringVar(value="Checking...")
+        account_row = ttk.Frame(alerts_tab)
+        sign_in_btn = ttk.Button(account_row, text="Sign in with Twitch")
+        sign_out_btn = ttk.Button(account_row, text="Sign out")
+        sign_in_btn.pack(side="left")
+        sign_out_btn.pack(side="left", padx=(6, 0))
+        account_hint = ttk.Label(alerts_tab, textvariable=account_var, foreground="#666666",
+                                 wraplength=360, justify="left")
+        add_row(alerts_tab, "Twitch account", account_row, account_hint)
+        opened_code = {"code": None}
+
+        def show_account(status: dict | None) -> None:
+            if status is None:
+                account_var.set("Engine not running.")
+                return
+            pending = status.get("pending")
+            if pending:
+                account_var.set(
+                    f"Enter code {pending['user_code']} at {pending['verification_uri']} "
+                    "(opened in your browser). Waiting..."
+                )
+                if opened_code["code"] != pending["user_code"]:
+                    opened_code["code"] = pending["user_code"]
+                    webbrowser.open(pending["verification_uri"])
+            elif status.get("signed_in"):
+                states = {
+                    "connected": "receiving alerts",
+                    "connecting": "connecting...",
+                    "off": "alerts are off",
+                    "error": "connection problem, retrying",
+                }
+                text = f"Signed in as {status.get('login')}: {states.get(status.get('state'), status.get('state'))}."
+                if status.get("last_error") and status.get("state") != "connected":
+                    text += f" {status['last_error']}"
+                account_var.set(text)
+            else:
+                text = "Not signed in. Sign in once so Twitch sends this app your alerts."
+                if status.get("last_error"):
+                    text = f"{status['last_error']}. {text}"
+                account_var.set(text)
+            sign_out_btn.config(state="normal" if status.get("signed_in") else "disabled")
+
+        def poll_account() -> None:
+            try:
+                if not win.winfo_exists():
+                    return
+            except tk.TclError:
+                return
+
+            def work() -> None:
+                status = self._api("/api/twitch/status")
+                try:
+                    win.after(0, show_account, status)
+                except (tk.TclError, RuntimeError):
+                    pass
+
+            threading.Thread(target=work, daemon=True).start()
+            try:
+                win.after(2000, poll_account)
+            except tk.TclError:
+                pass
+
+        def sign_in() -> None:
+            def work() -> None:
+                wanted = client_id_var.get().strip()
+                if wanted != str(cfg.get("twitch_client_id") or ""):
+                    self._post("/api/config", {"twitch_client_id": wanted})
+                    cfg["twitch_client_id"] = wanted
+                result = self._post_json("/api/twitch/login", {})
+                if result and result.get("error"):
+                    win.after(0, account_var.set, f"Could not start sign-in: {result['error']}")
+
+            account_var.set("Asking Twitch for a sign-in code...")
+            threading.Thread(target=work, daemon=True).start()
+
+        def sign_out() -> None:
+            threading.Thread(
+                target=lambda: self._post("/api/twitch/logout", {}), daemon=True
+            ).start()
+
+        sign_in_btn.config(command=sign_in)
+        sign_out_btn.config(command=sign_out)
+
+        event_vars: dict[str, tk.BooleanVar] = {}
+        template_vars: dict[str, tk.StringVar] = {}
+        for key, spec in twitch_events.EVENT_TYPES.items():
+            row = ttk.Frame(alerts_tab)
+            event_vars[key] = tk.BooleanVar(value=alerts_cfg["events"][key])
+            template_vars[key] = tk.StringVar(value=twitch_events.template_for(alerts_cfg, key))
+            ttk.Checkbutton(row, variable=event_vars[key]).pack(side="left")
+            ttk.Entry(row, textvariable=template_vars[key], width=34).pack(side="left", padx=(2, 4))
+            ttk.Button(
+                row, text="Test", width=5,
+                command=lambda k=key: threading.Thread(
+                    target=self._post,
+                    args=("/api/twitch/test", {"kind": k, "template": template_vars[k].get()}),
+                    daemon=True,
+                ).start(),
+            ).pack(side="left")
+            add_row(alerts_tab, spec.label, row)
+
+        read_messages_var = tk.BooleanVar(value=alerts_cfg["read_messages"])
+        add_row(
+            alerts_tab, "Read viewer messages",
+            ttk.Checkbutton(alerts_tab, variable=read_messages_var),
+            hint_label(alerts_tab, "Resub, cheer and redeem text. Turn off if your alert box already reads it."),
+        )
+        min_bits_var = tk.StringVar(value=str(alerts_cfg["min_bits"]))
+        add_row(alerts_tab, "Minimum bits to read",
+                ttk.Spinbox(alerts_tab, from_=1, to=100000, textvariable=min_bits_var, width=8))
+        add_row(
+            alerts_tab, "Twitch client ID",
+            ttk.Entry(alerts_tab, textvariable=client_id_var, width=34),
+            hint_label(alerts_tab, "Leave empty to use the app's own."),
+        )
+
         quality_rows: list[tk.Widget] = []
         for tab, rows in tab_rows.items():
             grid_row = 0
@@ -856,7 +992,13 @@ class TwitchTTSShell:
         hint_label(chat_tab, "{user} is replaced by the chatter's name.").grid(
             row=len(tab_rows[chat_tab]) + 2, column=0, columnspan=2, sticky="w", pady=(6, 0)
         )
+        hint_label(
+            alerts_tab,
+            "Alert sounds and animations stay in your OBS alert box; this only adds the voice.\n"
+            "Fields: {user}, {months}, {subs}, {count}, {bits}, {viewers}, {reward}.",
+        ).grid(row=999, column=0, columnspan=2, sticky="w", pady=(6, 0))
         show_engine()
+        poll_account()
 
         ttk.Label(
             outer,
@@ -895,6 +1037,18 @@ class TwitchTTSShell:
                 "speak_names": speak_names_labels.get(speak_names_var.get(), "auto"),
                 "speak_names_template": names_tpl_var.get().strip() or "{user} says:",
                 "multi_chatter_window_seconds": int(float(window_var.get() or 90)),
+                "twitch_client_id": client_id_var.get().strip(),
+                "twitch_events": {
+                    "enabled": alerts_on_var.get(),
+                    "events": {k: v.get() for k, v in event_vars.items()},
+                    "read_messages": read_messages_var.get(),
+                    "min_bits": int(float(min_bits_var.get() or 1)),
+                    # Store only changed templates, so default wording can improve.
+                    "templates": {
+                        k: v.get().strip() for k, v in template_vars.items()
+                        if v.get().strip() and v.get().strip() != twitch_events.EVENT_TYPES[k].template
+                    },
+                },
                 "audio": {
                     "volume": max(0.0, min(1.0, volume_var.get() / 100.0)),
                     "muted": muted_var.get(),
