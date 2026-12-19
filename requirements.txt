@@ -1,4 +1,6 @@
 edge-tts>=7.4.2
+# Twitch alerts over EventSub (WebSocket + sign-in). edge-tts needs it too.
+aiohttp>=3.9
 piper-tts>=1.9.2
 miniaudio>=1.63
 pillow>=10.0

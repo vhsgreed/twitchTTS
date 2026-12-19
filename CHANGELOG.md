@@ -38,11 +38,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   installs.
 - `twitchTTS.spec` replaces the PyInstaller command line in `build.bat`;
   `TWITCHTTS_BUNDLE_ALL=1` builds the old all-in-one exe.
+- Twitch alerts read aloud: follows, new subs, resubs (with message), gift
+  subs, bits (with message), raids and channel point redeems (with text),
+  each with its own on/off switch, editable wording and a Test button
+  (Options > Twitch alerts). Uses Twitch EventSub over a WebSocket after a
+  one-time "Sign in with Twitch" (device code, no client secret). Alert
+  sounds and animations stay in the streamer's OBS alert box. Gift subs are
+  read once per gift, and the chat copy of a cheer or redeem is not read a
+  second time.
 
 ### Fixed
 
 - Engine restart and other callbacks from worker threads no longer rely on
   `root.after` from another thread, which does nothing with Tcl/Tk 9.
+- The engine no longer fails to import when the audio libraries are
+  missing (the `AudioPlayer | None` annotation was evaluated with
+  `AudioPlayer` set to `None`).
 
 ## [0.5.0] - 2026-12-18
 

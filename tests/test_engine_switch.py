@@ -121,7 +121,7 @@ class ShutdownTests(unittest.TestCase):
         app.speech_queue = queue_mod.Queue(maxsize=4)
         app.audio_player = None
         app.http_server = app.resume_watcher = None
-        app.speech_queue.put_nowait(("alice", "hi", "v", False))
+        app.speech_queue.put_nowait(("alice", "hi", "v", False, False))
         app.engine_ready.clear()
         with mock.patch.object(app, "generate_tts_audio_sync") as synth:
             worker = threading.Thread(target=app.audio_worker, daemon=True)

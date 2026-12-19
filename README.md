@@ -188,6 +188,12 @@ instead of by hand.
 | `speak_names` | `auto` | `off`, `auto` (name read on speaker change while 2+ people chat) or `always` |
 | `speak_names_template` | `{user} says:` | Name prefix for `speak_names` |
 | `multi_chatter_window_seconds` | `90` | `auto` treats chat as multi-chatter while 2+ users chatted within this window |
+| `twitch_events.enabled` | `false` | Read Twitch alerts aloud (needs **Sign in with Twitch**) |
+| `twitch_events.events` | all `true` | Per alert: `follow`, `sub`, `resub`, `gift`, `cheer`, `raid`, `redeem` |
+| `twitch_events.read_messages` | `true` | Read the viewer's resub, cheer and redeem text after the alert |
+| `twitch_events.min_bits` | `1` | Cheers below this are not read |
+| `twitch_events.templates` | `{}` | Custom wording per alert, e.g. `{"raid": "Raid from {user}!"}` |
+| `twitch_client_id` | `""` | Twitch app client ID for sign-in; empty uses the app's own |
 | `audio.*` | `enabled: true, volume: 0.8, muted: false, queue_size: 50` | Host playback |
 
 ## Choosing an engine
@@ -275,6 +281,40 @@ restarting, e.g. for a new stream.
 - A join announcement replaces the name prefix, never both.
 - Names are read the easy way: underscores become spaces and trailing
   digits are dropped (`xx_dexter_420` -> "xx dexter").
+
+## Twitch alerts (follows, subs, bits, raids, redeems)
+
+Twitch TTS can also read your alerts aloud: "test raider is raiding with 42
+viewers!", "Fan cheered 100 bits! great run". Your alert sounds and
+animations stay in your existing alert box in OBS (Streamlabs,
+StreamElements or Twitch's own); this only adds the voice.
+
+1. Open **Options... > Twitch alerts** and tick **Read Twitch alerts aloud**.
+2. Click **Sign in with Twitch**. Your browser opens twitch.tv/activate with a
+   short code; approve it. You sign in once; the app refreshes the token on
+   its own. Chat reading still needs no login.
+3. Pick the alerts to read and edit their wording. **Test** speaks a sample.
+
+| Alert | Default wording | Fields |
+|---|---|---|
+| Follows | `{user} just followed!` | `{user}` |
+| New subs | `{user} just subscribed!` | `{user}` |
+| Resubs | `{user} resubscribed for {months} months!` + their message | `{user}`, `{months}` |
+| Gift subs | `{user} gifted {subs}!` ("a sub", "5 subs") | `{user}`, `{subs}`, `{count}` |
+| Bits | `{user} cheered {bits} bits!` + their message | `{user}`, `{bits}` |
+| Raids | `{user} is raiding with {viewers} viewers!` | `{user}`, `{viewers}` |
+| Channel point redeems | `{user} redeemed {reward}!` + their text | `{user}`, `{reward}` |
+
+**Nothing is read twice.** A gift of five subs is read once, not once per
+recipient. While bits or redeem alerts are on, the chat copy of a cheer or
+a redeem is not read again by chat reading. If your alert box already reads
+messages with its own TTS, untick **Read viewer messages** (or that alert).
+
+It uses Twitch [EventSub](https://dev.twitch.tv/docs/eventsub/) over a
+WebSocket, which is free: alerts for your own channel cost nothing against
+Twitch's limits, and no server or open port is needed. The token is kept in
+`twitch_auth.json` next to `config.json` (never in `config.json`), and
+**Sign out** revokes it.
 
 ## Chat commands
 
@@ -378,6 +418,8 @@ while away from the screen.
 - `emotes.py` / `sanitize.py` — BTTV/FFZ/7TV emote loading and text cleaning
 - `piper_engine.py` — optional Piper engine: voice download, loading, WAV synthesis
 - `espeak_engine.py` — optional eSpeak NG engine: calls the `espeak-ng` program for WAV
+- `twitch_events.py` — Twitch alerts: device-code sign-in, EventSub
+  WebSocket, alert wording
 - `announce.py` — `SpeakerTracker`: first-chatter announcements and speaker names
 - `config.py` — config path resolution (repo dir for source, `%APPDATA%` for exe)
 - `twitchtts_app.py` — tray shell / control window; single-instance guard
@@ -388,7 +430,9 @@ SSE events: `log`, `voices`, `voice`, `chat`, `now_playing`, `control`.
 API routes (loopback-only): `/api/voices`, `/api/tts`, `/api/config` (GET/POST),
 `/api/status`, `/api/control`, `/api/voice`, `/api/piper/catalog`,
 `/api/packs` (GET: downloadable engines and their state; POST
-`{"install": ["piper", "espeak"]}` downloads them in the background).
+`{"install": ["piper", "espeak"]}` downloads them in the background),
+`/api/twitch/status` (GET), `/api/twitch/login`, `/api/twitch/logout`,
+`/api/twitch/test` (POST).
 
 ## License
 

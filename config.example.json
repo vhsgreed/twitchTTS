@@ -22,6 +22,21 @@
   "speak_names": "auto",
   "speak_names_template": "{user} says:",
   "multi_chatter_window_seconds": 90,
+  "twitch_events": {
+    "enabled": false,
+    "events": {
+      "follow": true,
+      "sub": true,
+      "resub": true,
+      "gift": true,
+      "cheer": true,
+      "raid": true,
+      "redeem": true
+    },
+    "read_messages": true,
+    "min_bits": 1,
+    "templates": {}
+  },
   "audio": {
     "enabled": true,
     "volume": 0.8,

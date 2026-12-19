@@ -27,7 +27,7 @@ class SpeechQueueTests(unittest.TestCase):
         app.speech_queue = queue.Queue(maxsize=4)
         app.enqueue_speech("alice", "one", first=True)
         self.assertEqual(app.speech_queue.get_nowait(),
-                         ("alice", "one", app.resolve_voice("alice"), True))
+                         ("alice", "one", app.resolve_voice("alice"), True, False))
 
     def test_full_queue_drops_the_oldest(self):
         app.speech_queue = queue.Queue(maxsize=2)

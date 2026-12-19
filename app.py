@@ -36,6 +36,7 @@ import packs
 import piper_engine
 import sapi_engine
 import power_events
+import twitch_events
 from config import get_config_dir, get_config_path, load_config, save_config
 from emotes import fetch_emote_names
 from sanitize import sanitize_chat_text
@@ -84,7 +85,8 @@ tts_executor = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_
 
 # Host-audio (server-side playback) state.
 server_voice: str = "en-US-JennyNeural"
-audio_player: AudioPlayer | None = None
+# Quoted: AudioPlayer is None when the audio import failed.
+audio_player: "AudioPlayer | None" = None
 speech_queue: queue.Queue | None = None
 audio_enabled = False
 audio_state = {"muted": False, "volume": 0.8}
@@ -133,6 +135,16 @@ def apply_chat_reading(cfg: dict) -> None:
 
 
 apply_chat_reading(CONFIG)
+
+# Twitch alerts (follows, subs, bits, raids, redeems) over EventSub. Off
+# until the streamer turns it on and signs in; see twitch_events.py.
+twitch_alerts = twitch_events.TwitchEvents(
+    store=twitch_events.TokenStore(os.path.join(get_config_dir(), "twitch_auth.json")),
+    on_alert=lambda alert: on_twitch_alert(alert),
+    log=lambda message, level="info": app_log(message, level=level),
+    client_id=str(CONFIG.get("twitch_client_id") or ""),
+    settings=CONFIG.get("twitch_events"),
+)
 
 # TTS engine mode: "piper" (offline neural, needs the piper-tts package),
 # "system" (Windows SAPI, offline), "espeak" (eSpeak NG, offline, classic
@@ -549,8 +561,12 @@ def adjust_volume(delta: float) -> None:
     broadcast_control_state()
 
 
-def enqueue_speech(user: str, text: str, first: bool = False) -> None:
-    """Add a chat message to the host-audio queue, dropping the oldest when full."""
+def enqueue_speech(user: str, text: str, first: bool = False, alert: bool = False) -> None:
+    """Add a chat message to the host-audio queue, dropping the oldest when full.
+
+    ``alert`` marks a Twitch alert: it is spoken as given, in the default
+    voice, with no join or name prefix.
+    """
     if speech_queue is None:
         return
     if speech_queue.full():
@@ -559,7 +575,8 @@ def enqueue_speech(user: str, text: str, first: bool = False) -> None:
         except queue.Empty:
             pass
         app_log("Audio queue full: dropped oldest message", level="warn")
-    speech_queue.put_nowait((user, text, resolve_voice(user), first))
+    voice = current_voice() if alert else resolve_voice(user)
+    speech_queue.put_nowait((user, text, voice, first, alert))
     broadcast_control_state()
 
 
@@ -571,7 +588,7 @@ def audio_worker() -> None:
         item = speech_queue.get()
         if item is None:
             return
-        user, text, _queued_voice, first = item
+        user, text, _queued_voice, first, alert = item
         # Hold the queue while the engine is being switched, so messages
         # are not spoken by a half-loaded engine or dropped.
         engine_ready.wait()
@@ -579,10 +596,10 @@ def audio_worker() -> None:
             return
         # Resolve the voice now, not at enqueue: the engine may have changed
         # while the message waited, and voice names are engine-specific.
-        voice = resolve_voice(user)
+        voice = current_voice() if alert else resolve_voice(user)
         # Decide the name prefix now, in playback order, so "the speaker
-        # changed" matches what the audience hears.
-        spoken = speakers.compose(user, text, first)
+        # changed" matches what the audience hears. Alerts carry their own.
+        spoken = text if alert else speakers.compose(user, text, first)
         try:
             mp3 = generate_tts_audio_sync(spoken, voice)
         except Exception as exc:
@@ -592,11 +609,49 @@ def audio_worker() -> None:
             continue
         if not audio_player.play(mp3):
             continue
-        speakers.mark_spoken(user)
+        if not alert:
+            speakers.mark_spoken(user)
         app_log(f"Now speaking: {user}: {spoken}")
         payload = json.dumps({"type": "now_playing", "user": user, "text": text})
         if main_loop and main_loop.is_running():
             asyncio.run_coroutine_threadsafe(broadcast(payload), main_loop)
+
+
+def alert_speech(alert: "twitch_events.Alert") -> str:
+    """The words to say for an alert: its line, then the viewer's message."""
+    message = sanitize_chat_text(alert.message, [], third_party_emotes) if alert.message else ""
+    if len(message) > MAX_CHARS:
+        message = message[:MAX_CHARS].rsplit(" ", 1)[0] or message[:MAX_CHARS]
+    return f"{alert.line} {message}".strip()
+
+
+def on_twitch_alert(alert: "twitch_events.Alert") -> None:
+    """Speak a Twitch alert. Called on the event loop."""
+    text = alert_speech(alert)
+    if not text:
+        return
+    app_log(f"Twitch alert ({alert.kind}): {text}")
+    if audio_enabled:
+        enqueue_speech(alert.user, text, alert=True)
+        return
+    event = {"type": "chat", "user": alert.user, "text": text, "speak": text, "alert": alert.kind}
+    if main_loop and main_loop.is_running():
+        asyncio.run_coroutine_threadsafe(broadcast(json.dumps(event)), main_loop)
+
+
+def read_by_alerts(tags: dict) -> bool:
+    """True when a chat line is also an alert that will be read already.
+
+    A cheer is a chat message with a ``bits`` tag, and a channel point
+    reward with text arrives as a chat message with ``custom-reward-id``.
+    When those alerts are on, reading the chat line too would say it twice.
+    """
+    subscribed = twitch_alerts.subscribed_now()
+    if tags.get("bits") and "cheer" in subscribed:
+        return True
+    if tags.get("custom-reward-id") and "redeem" in subscribed:
+        return True
+    return False
 
 
 def _console_key(key: str) -> None:
@@ -1359,6 +1414,9 @@ async def _read_twitch_chat(reader: asyncio.StreamReader, writer: asyncio.Stream
             handle_voice_command(user, raw_text[6:].strip())
             continue
 
+        if read_by_alerts(parsed["tags"]):
+            continue
+
         text = sanitize_chat_text(raw_text, emote_ranges, third_party_emotes)
 
         # Ignore empty or overly long messages.
@@ -1563,7 +1621,7 @@ def make_http_server(
             if (
                 parsed.path
                 in ("/api/tts", "/api/voices", "/api/piper/catalog", "/api/config", "/api/status",
-                    "/api/packs")
+                    "/api/packs", "/api/twitch/status")
                 and self._reject_cross_origin()
             ):
                 return
@@ -1622,6 +1680,9 @@ def make_http_server(
             if parsed.path == "/api/config":
                 self._handle_config_request()
                 return
+            if parsed.path == "/api/twitch/status":
+                self._send_json(twitch_alerts.status())
+                return
             self.path = parsed.path
             if not static_path_allowed(parsed.path):
                 self.send_error(404, "Not found")
@@ -1647,7 +1708,8 @@ def make_http_server(
                 return
             parsed = urllib.parse.urlparse(self.path)
             if (
-                parsed.path in ("/api/voice", "/api/control", "/api/config", "/api/packs")
+                parsed.path in ("/api/voice", "/api/control", "/api/config", "/api/packs",
+                                "/api/twitch/login", "/api/twitch/logout", "/api/twitch/test")
                 and self._reject_cross_origin()
             ):
                 return
@@ -1662,6 +1724,9 @@ def make_http_server(
                 return
             if parsed.path == "/api/packs":
                 self._handle_packs_request()
+                return
+            if parsed.path.startswith("/api/twitch/"):
+                self._handle_twitch_request(parsed.path.rsplit("/", 1)[-1])
                 return
             self._read_json_body()
             self.send_error(404, "Not found")
@@ -1683,6 +1748,41 @@ def make_http_server(
                 piper_engine.unload_all()
             packs.install_in_background(list(ids), log=app_log)
             self._send_json({"ok": True})
+
+        def _handle_twitch_request(self, action: str):
+            """Twitch alerts: login (device code), logout, test (speak a sample)."""
+            body = self._read_json_body()
+            if action == "login":
+                try:
+                    self._send_json(twitch_alerts.begin_login_threadsafe())
+                except Exception as exc:  # noqa: BLE001 - report to the Options window
+                    app_log(f"Twitch sign-in could not start: {exc}", level="warn")
+                    self._send_json({"error": str(exc)})
+                return
+            if action == "logout":
+                try:
+                    twitch_alerts.logout_threadsafe()
+                except Exception as exc:  # noqa: BLE001
+                    app_log(f"Twitch sign-out: {exc}", level="warn")
+                self._send_json(twitch_alerts.status())
+                return
+            if action == "test":
+                kind = body.get("kind") if isinstance(body, dict) else None
+                if kind not in twitch_events.EVENT_TYPES:
+                    self.send_error(400, "Unknown alert type")
+                    return
+                settings = dict(twitch_alerts.settings)
+                settings["events"] = {key: True for key in twitch_events.EVENT_TYPES}
+                # Try a template from the Options window before saving it.
+                template = body.get("template")
+                if isinstance(template, str) and template.strip():
+                    settings["templates"] = {**settings["templates"], kind: template.strip()}
+                alert = twitch_events.format_event(kind, twitch_events.SAMPLE_EVENTS[kind], settings)
+                if alert is not None and main_loop and main_loop.is_running():
+                    main_loop.call_soon_threadsafe(on_twitch_alert, alert)
+                self._send_json({"ok": alert is not None})
+                return
+            self.send_error(404, "Not found")
 
         def _handle_voices_request(self, parsed):
             """Voice list as JSON: the active engine's, or ?mode=edge|piper|system|espeak."""
@@ -1732,6 +1832,8 @@ def make_http_server(
                     "speak_names_template": speakers.speak_names_template,
                     "multi_chatter_window_seconds": int(speakers.multi_window),
                     "session_chatters": speakers.chatters(),
+                    "twitch_events": twitch_alerts.settings,
+                    "twitch_client_id": str(CONFIG.get("twitch_client_id") or ""),
                     "audio_enabled": audio_enabled,
                     "audio": {
                         "enabled": AUDIO_ENABLED_BY_DEFAULT,
@@ -1823,6 +1925,11 @@ def make_http_server(
                         self.send_error(400, f"Invalid value for {key}")
                         return
 
+            if "twitch_events" in merged:
+                merged["twitch_events"] = twitch_events.normalize_settings(merged["twitch_events"])
+            if "twitch_client_id" in merged:
+                merged["twitch_client_id"] = str(merged["twitch_client_id"] or "").strip()
+
             audio = merged.get("audio")
             if isinstance(audio, dict):
                 for key in ("volume", "queue_size"):
@@ -1855,6 +1962,15 @@ def make_http_server(
             COOLDOWN_SECONDS = float(merged.get("cooldown_seconds", COOLDOWN_SECONDS))
             MAX_CHARS = int(merged.get("max_chars", MAX_CHARS))
             apply_chat_reading(merged)
+            if "twitch_events" in body or "twitch_client_id" in body:
+                try:
+                    twitch_alerts.configure_threadsafe(
+                        merged["twitch_events"], str(merged.get("twitch_client_id") or "")
+                    )
+                except RuntimeError:  # engine loop not running (tests): apply directly
+                    twitch_alerts.configure(
+                        merged["twitch_events"], str(merged.get("twitch_client_id") or "")
+                    )
             WEB_UI_ENABLED = bool(merged.get("web_ui", WEB_UI_ENABLED))
             merged_audio = merged.get("audio")
             if isinstance(merged_audio, dict):
@@ -2091,6 +2207,7 @@ async def main(argv: list[str] | None = None, console: bool = True) -> None:
         await preload_voices()
         await asyncio.gather(
             twitch_listener(),
+            twitch_alerts.run(),
             sse_heartbeat(),
             server.serve_forever(),
         )

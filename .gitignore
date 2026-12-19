@@ -8,6 +8,8 @@ env/
 *.log
 config.json
 user_voices.json
+twitch_auth.json
+twitch_auth.json.tmp
 dist/
 build/
 *.spec
