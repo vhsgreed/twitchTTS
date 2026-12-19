@@ -11,6 +11,7 @@ user_voices.json
 dist/
 build/
 *.spec
+!twitchTTS.spec
 %temp%/
 piper-voices/
 

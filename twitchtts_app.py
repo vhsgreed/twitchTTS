@@ -33,7 +33,10 @@ import webbrowser
 from tkinter import messagebox, ttk
 
 import espeak_engine
-from config import get_config_path, load_config
+import packs
+import piper_engine
+from config import get_config_path, load_config, save_config
+from downloads_window import DownloadsWindow
 from engine_host import EngineHost
 
 VERSION = "0.5.0"
@@ -52,17 +55,29 @@ def _piper_installed() -> bool:
         return False
 
 
-# Local engines first, as in the engine's TTS_MODES.
-MODE_LABELS = {}
-if _piper_installed():
-    MODE_LABELS["Piper (offline)"] = "piper"
-if os.name == "nt":
-    # Windows SAPI voices exist only on Windows; hide on other OSes.
-    MODE_LABELS["System (offline)"] = "system"
-if espeak_engine.available():
-    MODE_LABELS["eSpeak NG (offline, light)"] = "espeak"
-MODE_LABELS["Neural (edge-tts)"] = "edge"
-MODE_KEYS = {key: label for label, key in MODE_LABELS.items()}
+# Local engines first, as in the engine's TTS_MODES. Filled by
+# refresh_mode_labels(), again whenever an engine has been downloaded.
+MODE_LABELS: dict[str, str] = {}
+MODE_KEYS: dict[str, str] = {}
+
+
+def refresh_mode_labels() -> None:
+    labels = {}
+    if _piper_installed():
+        labels["Piper (offline)"] = "piper"
+    if os.name == "nt":
+        # Windows SAPI voices exist only on Windows; hide on other OSes.
+        labels["System (offline)"] = "system"
+    if espeak_engine.available():
+        labels["eSpeak NG (offline, light)"] = "espeak"
+    labels["Neural (edge-tts)"] = "edge"
+    MODE_LABELS.clear()
+    MODE_LABELS.update(labels)
+    MODE_KEYS.clear()
+    MODE_KEYS.update({key: label for label, key in labels.items()})
+
+
+refresh_mode_labels()
 # Next to the executable when frozen (PyInstaller), next to this file otherwise.
 BASE_DIR = os.path.dirname(
     os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__)
@@ -94,10 +109,13 @@ class TwitchTTSShell:
         self.muted = False
         self.close_to_tray = True
         self.log_queue: queue.Queue[str] = queue.Queue()
+        self._tk_calls: queue.Queue = queue.Queue()
         self.port = 8080
         self.stream_port = 8081
         self._stop = threading.Event()
         self._voice_by_label: dict[str, str] = {}
+        self._setup_checked = False
+        self._downloads: DownloadsWindow | None = None
 
         self._build_window()
         self._show_thread_crashes()
@@ -260,6 +278,9 @@ class TwitchTTSShell:
         self.status_label = ttk.Label(bottom, text="● offline", foreground="#8c8c8c")
         self.status_label.pack(side="left", padx=(8, 0))
         ttk.Button(bottom, text="Options...", command=self._open_options, width=10).pack(side="right")
+        ttk.Button(bottom, text="Downloads...", command=self._open_downloads, width=12).pack(
+            side="right", padx=(0, 6)
+        )
         self._fit_window()
 
     def _fit_window(self) -> None:
@@ -297,7 +318,21 @@ class TwitchTTSShell:
                 self._log(self.log_queue.get_nowait())
             except queue.Empty:
                 break
+        while True:
+            try:
+                fn, args = self._tk_calls.get_nowait()
+            except queue.Empty:
+                break
+            fn(*args)
         self.root.after(100, self._drain_log_queue)
+
+    def _on_tk(self, fn, *args) -> None:
+        """Run ``fn`` on the Tk thread soon; safe from any thread.
+
+        ``root.after`` from another thread silently does nothing with Tcl/Tk
+        9 (Python 3.14's Windows build ships it).
+        """
+        self._tk_calls.put((fn, args))
 
     # ---------------------------------------------------------------- engine
     def _start_engine(self) -> None:
@@ -306,13 +341,83 @@ class TwitchTTSShell:
             load_config()  # first run: create config.json from the example
         except (OSError, ValueError):
             pass
-        self.engine.start()
         cfg = _read_config()
+        if not self._setup_checked:
+            self._setup_checked = True
+            self._check_setup(cfg)
+        self._refresh_engine_list()
+        self.engine.start()
         self.port = int(cfg.get("http_port", 8080))
         self.stream_port = int(cfg.get("stream_port", 8081))
         self.close_to_tray = bool(cfg.get("close_to_tray", True))
         self._apply_close_behavior()
         threading.Thread(target=self._load_voices, kwargs={"retries": 45}, daemon=True).start()
+
+    # ------------------------------------------------------------- downloads
+    def _check_setup(self, cfg: dict) -> None:
+        """First launch: ask which voices to download. Later: refresh packs."""
+        if not cfg.get("setup_done"):
+            # The engine leaves the default Piper voice to the user's choice.
+            os.environ[packs.SETUP_PENDING_ENV] = "1"
+            self.root.after(300, lambda: self._open_downloads(first_run=True))
+            return
+        wanted = packs.wanted_updates()
+        if wanted:
+            self._log("Downloading this version's engines (" + ", ".join(wanted) + ")...")
+            packs.install_in_background(
+                wanted, log=self.log_queue.put,
+                done=lambda failed: self._on_tk(self._packs_updated, failed),
+            )
+
+    def _refresh_engine_list(self) -> None:
+        """Engines can appear (downloaded) or go (deleted) while running."""
+        refresh_mode_labels()
+        self.mode_box.config(
+            values=list(MODE_LABELS), state="readonly" if len(MODE_LABELS) > 1 else "disabled"
+        )
+
+    def _packs_updated(self, failed: list[str]) -> None:
+        if failed:
+            self._log("Some engines could not be updated; open Downloads... to retry.")
+        self._restart_engine()
+
+    def _open_downloads(self, first_run: bool = False, parent: tk.Misc | None = None) -> None:
+        if self._downloads is not None and self._downloads.exists():
+            self._downloads.win.lift()
+            return
+        self.root.deiconify()  # dialogs need a viewable parent (tray-only case)
+        cfg = _read_config()
+        self._downloads = DownloadsWindow(
+            self.root,
+            parent=parent,
+            first_run=first_run,
+            piper_voice=str(cfg.get("piper_voice") or piper_engine.DEFAULT_VOICE),
+            log=self.log_queue.put,
+            on_finished=lambda result: self._downloads_finished(result, first_run),
+        )
+
+    def _downloads_finished(self, result: dict, first_run: bool) -> None:
+        if result.get("closed"):
+            self._log("Voice setup closed; it opens again next launch.")
+            return
+        os.environ.pop(packs.SETUP_PENDING_ENV, None)
+        try:
+            cfg = load_config()
+        except (OSError, ValueError):
+            cfg = {}
+        cfg["setup_done"] = True
+        voice = result.get("voice")
+        if voice and piper_engine.available():
+            cfg["piper_voice"] = voice
+            if first_run and not result.get("skipped"):
+                cfg["tts_mode"] = "piper"
+        try:
+            save_config(cfg)
+        except OSError as exc:
+            self._log(f"Could not save config: {exc}")
+        self._refresh_engine_list()
+        if result.get("changed") or (first_run and not result.get("skipped")):
+            self._restart_engine()
 
     def _apply_close_behavior(self) -> None:
         """Close button minimizes to tray or exits the whole app, per config."""
@@ -531,7 +636,7 @@ class TwitchTTSShell:
 
         def work() -> None:
             if self.engine.stop():
-                self.root.after(0, self._start_engine)
+                self._on_tk(self._start_engine)
             else:
                 self.log_queue.put("[engine did not stop in time; restart skipped]")
 
@@ -762,6 +867,13 @@ class TwitchTTSShell:
             voice_hint.config(text=hints.get(mode, ""))
 
         engine_box.bind("<<ComboboxSelected>>", show_engine)
+
+        add_row(
+            voice_tab,
+            "Offline engines and voices",
+            ttk.Button(voice_tab, text="Manage downloads...",
+                       command=lambda: self._open_downloads(parent=win)),
+        )
 
         fallback_var = tk.BooleanVar(value=bool(cfg.get("tts_fallback", True)))
         add_row(voice_tab, "Fall back to other engines on failure",
@@ -1211,6 +1323,12 @@ def _run_engine_only() -> None:
 
 
 def main() -> None:
+    # Downloaded engines (Windows exe) go on sys.path before anything
+    # imports or looks for them, in the app and in Piper's helper alike.
+    import packs
+
+    packs.activate()
+    refresh_mode_labels()
     if "--piper-worker" in sys.argv:
         # Piper's helper process (see piper_engine): frozen builds re-run
         # this executable for it, as for the engine.

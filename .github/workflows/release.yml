@@ -21,7 +21,7 @@ jobs:
           python -m venv .venv
           .venv\Scripts\python -m pip install --upgrade pip
           .venv\Scripts\python -m pip install -r requirements.txt
-      - name: Fetch eSpeak NG to bundle
+      - name: Fetch eSpeak NG for its download pack
         shell: pwsh
         run: |
           # Official 1.52.0 installer, pinned by hash. An administrative
@@ -48,32 +48,56 @@ jobs:
       - name: Build exe
         shell: cmd
         run: call build.bat
-      - name: Smoke test (engine starts, Piper synthesizes offline)
+      - name: Exe and pack sizes
         shell: pwsh
         run: |
+          Get-Item dist/twitchTTS.exe, dist/packs/*.zip | Format-Table Name, @{n="MB";e={[math]::Round($_.Length/1MB,1)}}
+          Get-Content dist/packs/packs.json
+      - name: Smoke test (engine starts, packs install, Piper synthesizes offline)
+        shell: pwsh
+        run: |
+          # Packs come from dist\packs instead of the release (not published
+          # yet); they are still checked against the exe's SHA-256s.
+          $env:TWITCHTTS_PACK_SOURCE = (Resolve-Path dist/packs).Path
           $p = Start-Process dist\twitchTTS.exe -ArgumentList "--engine" -PassThru
           $api = "http://127.0.0.1:8080"
           $cfg = $null
-          # First run downloads the default Piper voice (~60 MB).
-          for ($i = 0; $i -lt 60; $i++) {
-            Start-Sleep -Seconds 3
+          for ($i = 0; $i -lt 40; $i++) {
+            Start-Sleep -Seconds 2
             if ($p.HasExited) { throw "engine exited early (code $($p.ExitCode))" }
-            try { $cfg = Invoke-RestMethod "$api/api/config" } catch { continue }
-            if ($cfg.piper_voices -contains $cfg.piper_voice) { break }
+            try { $cfg = Invoke-RestMethod "$api/api/config"; break } catch { continue }
           }
           try {
+            if ($cfg.tts_modes -contains "piper") { throw "Piper is inside the exe; it should be a download" }
+            Invoke-RestMethod -Method Post "$api/api/packs" -ContentType "application/json" -Body '{"install":["piper","espeak"]}' | Out-Null
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep -Seconds 2
+              $packs = (Invoke-RestMethod "$api/api/packs").packs
+              $pending = @($packs | Where-Object { $_.id -in "piper","espeak" -and $_.status -ne "installed" })
+              $failed = @($packs | Where-Object { $_.error })
+              if ($failed.Count) { throw "pack install failed: $($failed | ConvertTo-Json -Compress)" }
+              if (-not $pending.Count) { break }
+            }
+            if ($pending.Count) { throw "packs not installed: $($pending | ConvertTo-Json -Compress)" }
+            "Packs installed: $(($packs | Where-Object status -eq installed).id -join ', ')"
             # The test speaks through /api/tts, which the browser page uses;
             # it is off by default when the runner has an audio device.
             Invoke-RestMethod -Method Post "$api/api/config" -ContentType "application/json" -Body '{"web_ui":true}' | Out-Null
-            if ($cfg.tts_modes -notcontains "piper") { throw "Piper missing from the exe (tts_modes: $($cfg.tts_modes))" }
-            if ($cfg.piper_voices -notcontains $cfg.piper_voice) { throw "Piper voice $($cfg.piper_voice) never installed" }
+            # Switching to Piper downloads the default voice (~60 MB).
             Invoke-RestMethod -Method Post "$api/api/voice" -ContentType "application/json" -Body '{"mode":"piper"}' | Out-Null
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep -Seconds 3
+              $cfg = Invoke-RestMethod "$api/api/config"
+              if ($cfg.piper_voices -contains $cfg.piper_voice) { break }
+            }
+            if ($cfg.tts_modes -notcontains "piper") { throw "Piper pack did not load (tts_modes: $($cfg.tts_modes))" }
+            if ($cfg.piper_voices -notcontains $cfg.piper_voice) { throw "Piper voice $($cfg.piper_voice) never installed" }
             $r = Invoke-WebRequest -UseBasicParsing "$api/api/tts?text=piper%20smoke%20test"
             $type = "$($r.Headers['Content-Type'])"
             if ($type -ne "audio/wav" -or $r.RawContentLength -lt 10000) { throw "Piper TTS failed: $type, $($r.RawContentLength) bytes" }
             "Piper OK: $type, $($r.RawContentLength) bytes"
-            # Bundled eSpeak NG (no install on the runner).
-            if ($cfg.tts_modes -notcontains "espeak") { throw "eSpeak NG missing from the exe (tts_modes: $($cfg.tts_modes))" }
+            # eSpeak NG from its pack (no install on the runner).
+            if ($cfg.tts_modes -notcontains "espeak") { throw "eSpeak NG pack did not load (tts_modes: $($cfg.tts_modes))" }
             Invoke-RestMethod -Method Post "$api/api/voice" -ContentType "application/json" -Body '{"mode":"espeak"}' | Out-Null
             $r = Invoke-WebRequest -UseBasicParsing "$api/api/tts?text=espeak%20smoke%20test"
             $type = "$($r.Headers['Content-Type'])"
@@ -101,7 +125,10 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: twitchTTS-windows
-          path: dist/twitchTTS.exe
+          path: |
+            dist/twitchTTS.exe
+            dist/packs/*.zip
+            dist/packs/packs.json
       - name: Publish release with the exe
         if: startsWith(github.ref, 'refs/tags/')
         shell: pwsh
@@ -109,9 +136,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
         run: |
+          # The engine packs go next to the exe: its packs.json points here.
+          $packs = @(Get-ChildItem dist/packs/*.zip | ForEach-Object { $_.FullName })
           gh release view $env:TAG *> $null
           if ($LASTEXITCODE -eq 0) {
-            gh release upload $env:TAG dist/twitchTTS.exe --clobber
+            gh release upload $env:TAG dist/twitchTTS.exe $packs --clobber
             exit $LASTEXITCODE
           }
           # No release yet: create it from this version's changelog section.
@@ -120,5 +149,5 @@ jobs:
           $section = [regex]::Match($log, "(?ms)^## \[$([regex]::Escape($version))\][^\n]*\n(.*?)(?=^## \[|\z)")
           if (-not $section.Success) { throw "CHANGELOG.md has no section for $version" }
           $section.Groups[1].Value.Trim() | Set-Content release-notes.md
-          gh release create $env:TAG dist/twitchTTS.exe --verify-tag --title "twitchTTS $version" --notes-file release-notes.md
+          gh release create $env:TAG dist/twitchTTS.exe $packs --verify-tag --title "twitchTTS $version" --notes-file release-notes.md
           exit $LASTEXITCODE
