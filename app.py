@@ -252,6 +252,45 @@ def current_voice() -> str:
     return voice_for(TTS_MODE)
 
 
+# The config key that holds each engine's voice.
+VOICE_KEYS = {
+    "edge": "tts_voice",
+    "piper": "piper_voice",
+    "system": "system_voice",
+    "espeak": "espeak_voice",
+}
+# One writer at a time: the HTTP server handles requests on threads.
+config_write_lock = threading.Lock()
+
+
+def latest_config() -> dict:
+    """CONFIG updated with what is on disk now.
+
+    The desktop window writes config.json too (``setup_done`` after the
+    first-launch downloads), so saving CONFIG alone would undo its changes.
+    """
+    try:
+        with open(get_config_path(), encoding="utf-8-sig") as f:
+            saved = json.load(f)
+    except (OSError, ValueError):
+        saved = None
+    return {**CONFIG, **saved} if isinstance(saved, dict) else dict(CONFIG)
+
+
+def remember_choice(changes: dict) -> None:
+    """Save an engine or voice picked in the window, for the next launch."""
+    global CONFIG
+    with config_write_lock:
+        merged = {**latest_config(), **changes}
+        try:
+            save_config(merged)
+        except OSError as exc:
+            # The choice still applies now; it is only lost on restart.
+            app_log(f"Could not save the engine choice: {exc}", level="error")
+            return
+        CONFIG = merged
+
+
 def set_voice_for(mode: str, voice: str) -> None:
     global server_voice, PIPER_VOICE, SYSTEM_VOICE, ESPEAK_VOICE
     if mode == "piper":
@@ -1857,6 +1896,9 @@ def make_http_server(
                 self.send_error(400, problem)
                 return
 
+            # Only what was picked: while a fallback engine stands in for the
+            # saved one, picking a voice must not make the fallback permanent.
+            changes = {"tts_mode": mode} if "mode" in body else {}
             if "voice" in body:
                 voice = body["voice"].strip() if isinstance(body["voice"], str) else ""
                 if not voice:
@@ -1865,7 +1907,10 @@ def make_http_server(
                 # Before the switch, so the new engine loads this voice
                 # instead of loading the old one first.
                 set_voice_for(mode, voice)
+                changes[VOICE_KEYS[mode]] = voice
             mode_changed = switch_engine(mode)
+            if changes:
+                remember_choice(changes)
 
             app_log(f"Host audio: engine={ENGINE_NAMES[TTS_MODE]}, voice={current_voice() or 'default'}")
             if main_loop and main_loop.is_running():
@@ -1892,7 +1937,7 @@ def make_http_server(
                 self.send_error(400, "Invalid config payload")
                 return
 
-            merged = dict(CONFIG)
+            merged = latest_config()
             existing_audio = merged.get("audio")
             merged.update(body)
 
@@ -1941,7 +1986,8 @@ def make_http_server(
                             return
 
             try:
-                save_config(merged)
+                with config_write_lock:
+                    save_config(merged)
             except OSError as exc:
                 app_log(f"Could not save config: {exc}", level="error")
                 self.send_error(500, "Could not save config")

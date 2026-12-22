@@ -6,6 +6,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- The engine and voice picked in the main window are remembered after the
+  app is closed and reopened. They were only saved from Options before.
+- Skipping the first-launch voice setup and then saving Options no longer
+  brings the setup window back on the next launch.
+
 ## [0.6.0] - 2026-12-19
 
 ### Changed
