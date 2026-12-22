@@ -1011,6 +1011,23 @@ class TwitchTTSShell:
         add_row(alerts_tab, "Twitch account", account_row, account_hint)
         opened_code = {"code": None}
 
+        def alerts_detail(status: dict) -> str:
+            """Since when, what Twitch last sent, and any alert Twitch refused."""
+            lines = []
+            if status.get("state") == "connected" and status.get("connected_at"):
+                since = time.strftime("%H:%M", time.localtime(status["connected_at"]))
+                last = status.get("last_event")
+                if last:
+                    label = twitch_events.EVENT_TYPES[last["kind"]].label.lower()
+                    at = time.strftime("%H:%M", time.localtime(last["at"]))
+                    outcome = "read aloud" if last["read"] else f"not read: {last['why']}"
+                    lines.append(f"Listening since {since}. Last from Twitch: {label} at {at}, {outcome}.")
+                else:
+                    lines.append(f"Listening since {since}. Nothing from Twitch yet.")
+            for key, problem in (status.get("problems") or {}).items():
+                lines.append(f"Not listening for {twitch_events.EVENT_TYPES[key].label.lower()}: {problem}.")
+            return "".join("\n" + line for line in lines)
+
         def show_account(status: dict | None) -> None:
             if status is None:
                 account_var.set("Engine not running.")
@@ -1034,6 +1051,7 @@ class TwitchTTSShell:
                 text = f"Signed in as {status.get('login')}: {states.get(status.get('state'), status.get('state'))}."
                 if status.get("last_error") and status.get("state") != "connected":
                     text += f" {status['last_error']}"
+                text += alerts_detail(status)
                 account_var.set(text)
             else:
                 text = "Not signed in. Sign in once so Twitch sends this app your alerts."

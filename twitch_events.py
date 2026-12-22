@@ -223,6 +223,17 @@ def format_event(key: str, event: dict, settings: dict) -> Alert | None:
     return Alert(key, user, line, message.strip())
 
 
+def skip_reason(key: str, event: dict, settings: dict) -> str:
+    """Why ``format_event`` stayed quiet, in words for the log."""
+    if not settings["events"].get(key, False):
+        return "turned off in Options"
+    if key == "sub" and event.get("is_gift"):
+        return "a gifted sub, read once with the gift"
+    if key == "cheer":
+        return f"fewer bits than the minimum ({settings.get('min_bits', 1)})"
+    return "nothing to say"
+
+
 # Made-up events for the Options window's "Test" button.
 SAMPLE_EVENTS: dict[str, dict] = {
     "follow": {"user_name": "test_follower"},
@@ -314,6 +325,11 @@ class TwitchEvents:
         self._login_task: asyncio.Task | None = None
         self._seen_ids: deque[str] = deque(maxlen=500)
         self._subscribed: list[str] = []
+        # What to show when alerts go quiet: alert types Twitch refused,
+        # when this connection started, and the last event Twitch sent.
+        self._problems: dict[str, str] = {}
+        self.connected_at = 0.0
+        self.last_event: dict | None = None
 
     # ---------------------------------------------------------- public state
     def status(self) -> dict:
@@ -328,6 +344,9 @@ class TwitchEvents:
             "login": (token or {}).get("login", ""),
             "client_id_set": bool(self.client_id),
             "subscribed": list(self._subscribed),
+            "problems": dict(self._problems),
+            "connected_at": self.connected_at if self.state == "connected" else 0,
+            "last_event": dict(self.last_event) if self.last_event else None,
             "last_error": self.last_error,
             "pending": (
                 {
@@ -547,10 +566,12 @@ class TwitchEvents:
     async def _subscribe(self, token: dict, session_id: str) -> list[str]:
         user_id = token["user_id"]
         done: list[str] = []
+        self._problems = {}
         for key, spec in EVENT_TYPES.items():
             if not self.settings["events"].get(key):
                 continue
             if spec.scope and spec.scope not in token.get("scopes", []):
+                self._problems[key] = f"needs the {spec.scope} permission: sign out and in again"
                 self.log(f"Twitch alerts: {spec.label} need the {spec.scope} "
                          "permission: sign in again", level="warn")
                 continue
@@ -578,6 +599,7 @@ class TwitchEvents:
                 if exc.status == 409:  # already there
                     done.append(key)
                     continue
+                self._problems[key] = f"Twitch said {exc}"
                 self.log(f"Twitch alerts: could not subscribe to {spec.label}: {exc}",
                          level="warn")
                 continue
@@ -673,6 +695,7 @@ class TwitchEvents:
             if not self._subscribed:
                 raise ConnectionError("no alert type could be subscribed")
             self.state = "connected"
+            self.connected_at = time.time()
             self.last_error = ""
             labels = ", ".join(EVENT_TYPES[k].label.lower() for k in self._subscribed)
             self.log(f"Twitch alerts on for {token['login']}: {labels}")
@@ -720,5 +743,11 @@ class TwitchEvents:
         if key is None:
             return
         alert = format_event(key, event, self.settings)
-        if alert is not None:
-            self.on_alert(alert)
+        label = EVENT_TYPES[key].label.lower()
+        if alert is None:
+            why = skip_reason(key, event, self.settings)
+            self.last_event = {"kind": key, "at": time.time(), "read": False, "why": why}
+            self.log(f"Twitch sent {label}; not read: {why}")
+            return
+        self.last_event = {"kind": key, "at": time.time(), "read": True, "why": ""}
+        self.on_alert(alert)
