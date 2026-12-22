@@ -6,6 +6,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Options > Twitch alerts shows since when the app has listened, the last
+  alert Twitch sent (and why it was not read, if it was not) and any alert
+  type Twitch refused, with the reason. Alerts that arrive but are not read
+  (turned off, below the minimum bits, a gifted sub read with its gift)
+  are now logged too, so silence can be told apart from Twitch sending
+  nothing.
+
 ## [0.6.0] - 2026-12-19
 
 ### Changed
