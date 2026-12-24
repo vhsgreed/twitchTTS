@@ -136,7 +136,7 @@ your channel in `config.json` (auto-created from `config.example.json`):
 |---|---|
 | **Mute / Skip** | Mute host audio / skip the current message |
 | **Voice** | Select the active voice (neural or system) |
-| **Engine** | Switch between Piper (offline), System (SAPI, offline, Windows), eSpeak NG (offline, light) and Neural (edge-tts, cloud) |
+| **Engine** | Switch between Piper (offline), System (SAPI, offline, Windows), eSpeak NG (offline, light), Kitten and Pocket (offline), Neural (edge-tts, cloud) and Azure Speech (cloud, your key) |
 | **Volume** | Vertical slider; adjusts host playback volume |
 | **Now Playing** | Current message + queue depth |
 | **Engine Log** | Real-time status |
@@ -169,12 +169,15 @@ instead of by hand.
 | `http_port` / `stream_port` | `8080` / `8081` | API / SSE stream ports |
 | `web_ui` | `false` | Serve the browser page at `http://localhost:8080/`. Off by default: the app window does not need it. It is served anyway when host audio is unavailable, since the browser then plays the audio |
 | `tts_voice` | `en-US-JennyNeural` | edge-tts voice |
-| `tts_mode` | `piper` | `piper` (offline neural), `system` (offline SAPI, Windows), `espeak` (offline eSpeak NG, light) or `edge` (cloud) |
+| `tts_mode` | `piper` | `piper` (offline neural), `system` (offline SAPI, Windows), `espeak` (offline eSpeak NG, light), `kitten` or `pocket` (offline neural), `edge` (cloud) or `azure` (cloud, your key) |
 | `tts_fallback` | `true` | When the active engine fails, try the others (Piper -> SAPI -> eSpeak NG -> edge) |
 | `piper_voice` | `en_US-joe-medium` | Piper voice; any name from the [voice list](https://huggingface.co/rhasspy/piper-voices) |
 | `system_voice` | `""` | Windows SAPI voice; empty = Windows default |
 | `espeak_voice` | `en-us` | eSpeak NG voice: a language code (`en-gb`, `de`, ...), optionally with a variant (`en-us+f3`) |
 | `espeak_rate` | `175` | eSpeak NG speed in words per minute (80-450) |
+| `kitten_voice` | `Danny` | Kitten voice name, as shown in Options |
+| `pocket_voice` | `Alba` | Pocket voice name, as shown in Options |
+| `azure_voice` | `en-US-JennyNeural` | Azure voice, optionally with a style (`en-US-JennyNeural#whispering`) |
 | `piper_auto_download` | `true` | Download the Piper voice (~60 MB) on first run |
 | `command_prefix` | `!tts` | Prefix for speech-eligible messages |
 | `require_prefix` | `true` | `false` reads every chat message, prefix or not |
@@ -203,7 +206,10 @@ instead of by hand.
 | **Piper** (default) | On your PC, offline | Natural-sounding voices without a cloud service |
 | **System** (Windows SAPI) | On your PC, offline | Low-memory PCs: no voice model to load |
 | **eSpeak NG** | On your PC, offline | Linux and low-memory PCs: a classic, robotic-sounding voice that needs a few MB of RAM only while speaking |
+| **Kitten** | On your PC, offline | Lively voices from a very small model: 8 languages, about 110 MB of memory |
+| **Pocket** | On your PC, offline | Natural English voices, about a second per message and 260-500 MB of memory |
 | **Neural** (edge-tts) | Microsoft's cloud | The widest choice of voices and languages |
+| **Azure Speech** | Microsoft's cloud, your own key | The official service, with speaking styles such as whispering and shouting |
 
 edge-tts relies on an unofficial Microsoft endpoint that can change without
 notice, which is why the local engines come first. It sends the message
@@ -221,6 +227,36 @@ away, so all of Piper's memory goes back. If that helper ever crashes or
 hangs, that message is spoken by the fallback engine and the next one
 starts a fresh helper. edge-tts, once used, stays loaded until the app
 restarts (Python cannot unload it).
+
+## Kitten and Pocket
+
+Both need the Piper engine installed (they run on its libraries), nothing
+else. Pick one under Engine and it downloads its default voice; pick another
+voice in **Options... > Voice** and that one downloads when you save. The
+files go into `voice-models/` next to `config.json`, each checked against a
+SHA-256 built into the app.
+
+- [Kitten TTS 2 Nano](https://github.com/KittenML/KittenTTS): Apache-2.0.
+- [Pocket TTS](https://github.com/kyutai-labs/pocket-tts): model CC BY 4.0,
+  voices CC BY 4.0 or CC0.
+
+## Azure Speech
+
+The official Microsoft service, with your own key. The free tier (F0) covers
+500,000 characters a month.
+
+1. In the [Azure portal](https://portal.azure.com), create a **Speech**
+   resource and pick the **Free F0** tier.
+2. Open its **Keys and Endpoint** page and copy **KEY 1** and the region.
+3. In the app, open **Options... > Voice**, set Engine to **Azure Speech**,
+   paste both and press **Check and save key**.
+4. Pick a voice and press **Save**.
+
+The key is stored in `azure_speech.json` next to `config.json` and is sent
+only to Azure. Do not share that file. The voice list comes from your
+region, so it shows what that region offers; HD voices, which are billed
+separately, are left out. When Azure fails or the month's characters are
+used up, the usual fallback engines speak instead.
 
 ## Lightweight voice (eSpeak NG)
 
@@ -389,9 +425,10 @@ Yes. The voice plays on your PC's speakers, which OBS and Streamlabs
 capture with desktop audio. No browser source or plugin is needed.
 
 **Does it work offline? Is chat sent to a cloud service?**
-The default Piper voices, Windows voices and eSpeak NG run entirely on your
-PC. Only the optional Neural (edge-tts) engine sends text to Microsoft; turn
-`tts_fallback` off to make sure it is never used.
+The default Piper voices, Kitten, Pocket, Windows voices and eSpeak NG run
+entirely on your PC. Only the optional Neural (edge-tts) and Azure Speech
+engines send text to Microsoft. Azure is used only when you pick it; turn
+`tts_fallback` off to make sure edge-tts is never used either.
 
 **Can viewers pick their own voice?**
 Yes: `!voice <name>` sets a personal voice that is remembered across
@@ -417,6 +454,10 @@ while away from the screen.
   volume/mute, and 5 ms fade in/out
 - `emotes.py` / `sanitize.py` — BTTV/FFZ/7TV emote loading and text cleaning
 - `piper_engine.py` — optional Piper engine: voice download, loading, WAV synthesis
+- `kitten_engine.py` / `pocket_engine.py` — optional Kitten and Pocket engines
+- `helper_process.py` / `model_files.py` — what the neural engines share: the
+  helper process, and pinned model downloads
+- `azure_engine.py` — Azure Speech over REST: key storage, voice list, synthesis
 - `espeak_engine.py` — optional eSpeak NG engine: calls the `espeak-ng` program for WAV
 - `twitch_events.py` — Twitch alerts: device-code sign-in, EventSub
   WebSocket, alert wording
@@ -432,7 +473,8 @@ API routes (loopback-only): `/api/voices`, `/api/tts`, `/api/config` (GET/POST),
 `/api/packs` (GET: downloadable engines and their state; POST
 `{"install": ["piper", "espeak"]}` downloads them in the background),
 `/api/twitch/status` (GET), `/api/twitch/login`, `/api/twitch/logout`,
-`/api/twitch/test` (POST).
+`/api/twitch/test` (POST), `/api/azure` (POST: save or remove the key; it is
+never returned).
 
 ## License
 

@@ -31,9 +31,12 @@ from pathlib import Path
 
 
 import announce
+import azure_engine
 import espeak_engine
+import kitten_engine
 import packs
 import piper_engine
+import pocket_engine
 import sapi_engine
 import power_events
 import twitch_events
@@ -150,13 +153,23 @@ twitch_alerts = twitch_events.TwitchEvents(
 # "system" (Windows SAPI, offline), "espeak" (eSpeak NG, offline, classic
 # low-RAM voice for Linux and small machines) or "edge" (cloud neural).
 # Local engines come first: this is also the fallback order.
-TTS_MODES = ("piper", "system", "espeak", "edge")
+FALLBACK_MODES = ("piper", "system", "espeak", "edge")
+# Speak only when picked, never as a fallback: "kitten" and "pocket"
+# (offline neural, a model download) and "azure" (the user's own quota).
+TTS_MODES = (*FALLBACK_MODES, "kitten", "pocket", "azure")
 ENGINE_NAMES = {
+    "kitten": "Kitten",
+    "pocket": "Pocket",
+    "azure": "Azure Speech",
     "edge": "edge-tts",
     "piper": "Piper",
     "system": "Windows SAPI",
     "espeak": "eSpeak NG",
 }
+
+
+# Offline engines whose models come from Hugging Face when first picked.
+MODEL_ENGINES = {"kitten": kitten_engine, "pocket": pocket_engine}
 
 
 def mode_unsupported(mode: str) -> str | None:
@@ -173,6 +186,13 @@ def mode_unsupported(mode: str) -> str | None:
         if packs.get("espeak"):
             return "eSpeak NG is not downloaded (Options > Downloads)"
         return "eSpeak NG is not installed (sudo apt install espeak-ng)"
+    if mode in MODEL_ENGINES and not MODEL_ENGINES[mode].available():
+        # They run on the libraries that come with Piper.
+        if packs.get("piper"):
+            return f"{ENGINE_NAMES[mode]} needs the Piper engine (Options > Downloads)"
+        return f"{ENGINE_NAMES[mode]} needs piper-tts (pip install piper-tts)"
+    if mode == "azure" and not azure_engine.configured():
+        return "Azure Speech needs a key and region (Options > Voice)"
     return None
 
 
@@ -180,7 +200,7 @@ def mode_unsupported(mode: str) -> str | None:
 # tts_mode existed keeps edge, so an update never changes the voice.
 TTS_MODE = str(CONFIG.get("tts_mode", "edge")).lower()
 if mode_unsupported(TTS_MODE):
-    _usable = next(m for m in TTS_MODES if mode_unsupported(m) is None)
+    _usable = next(m for m in FALLBACK_MODES if mode_unsupported(m) is None)
     print(
         f"[{datetime.now().strftime('%H:%M:%S')}] "
         f"{mode_unsupported(TTS_MODE)}; using {ENGINE_NAMES[_usable]}",
@@ -194,6 +214,9 @@ PIPER_VOICE = str(CONFIG.get("piper_voice") or piper_engine.DEFAULT_VOICE)
 # SAPI voice name; empty means the Windows default voice.
 SYSTEM_VOICE = str(CONFIG.get("system_voice") or "")
 ESPEAK_VOICE = str(CONFIG.get("espeak_voice") or espeak_engine.DEFAULT_VOICE)
+KITTEN_VOICE = str(CONFIG.get("kitten_voice") or kitten_engine.DEFAULT_VOICE)
+POCKET_VOICE = str(CONFIG.get("pocket_voice") or pocket_engine.DEFAULT_VOICE)
+AZURE_VOICE = str(CONFIG.get("azure_voice") or azure_engine.DEFAULT_VOICE)
 
 
 def _espeak_rate(cfg: dict) -> int:
@@ -244,6 +267,12 @@ def voice_for(mode: str) -> str:
         return SYSTEM_VOICE
     if mode == "espeak":
         return ESPEAK_VOICE
+    if mode == "kitten":
+        return KITTEN_VOICE
+    if mode == "pocket":
+        return POCKET_VOICE
+    if mode == "azure":
+        return AZURE_VOICE
     return server_voice
 
 
@@ -258,6 +287,9 @@ VOICE_KEYS = {
     "piper": "piper_voice",
     "system": "system_voice",
     "espeak": "espeak_voice",
+    "kitten": "kitten_voice",
+    "pocket": "pocket_voice",
+    "azure": "azure_voice",
 }
 # One writer at a time: the HTTP server handles requests on threads.
 config_write_lock = threading.Lock()
@@ -293,6 +325,7 @@ def remember_choice(changes: dict) -> None:
 
 def set_voice_for(mode: str, voice: str) -> None:
     global server_voice, PIPER_VOICE, SYSTEM_VOICE, ESPEAK_VOICE
+    global KITTEN_VOICE, POCKET_VOICE, AZURE_VOICE
     if mode == "piper":
         if voice != PIPER_VOICE:
             PIPER_VOICE = voice
@@ -308,6 +341,19 @@ def set_voice_for(mode: str, voice: str) -> None:
         SYSTEM_VOICE = voice
     elif mode == "espeak":
         ESPEAK_VOICE = voice
+    elif mode in MODEL_ENGINES:
+        if voice == voice_for(mode):
+            return
+        if mode == "kitten":
+            KITTEN_VOICE = voice
+        else:
+            POCKET_VOICE = voice
+        # The voice may need a download. Only when the engine is speaking;
+        # otherwise it is fetched on the next switch to it.
+        if TTS_MODE == mode:
+            start_preparing(mode)
+    elif mode == "azure":
+        AZURE_VOICE = voice
     else:
         server_voice = voice
 
@@ -793,7 +839,19 @@ def generate_espeak_tts(text: str, voice: str) -> bytes:
     )
 
 
+def generate_model_tts(mode: str, text: str, voice: str) -> bytes:
+    """Synthesize WAV bytes with Kitten or Pocket (offline)."""
+    engine = MODEL_ENGINES[mode]
+    name = engine.resolve(voice, voice_for(mode))
+    if name is None:
+        raise RuntimeError("no voice downloaded yet")
+    return engine.synthesize(text, name)
+
+
 TTS_ENGINES = {
+    "azure": lambda text, voice: azure_engine.synthesize(text, voice),
+    "kitten": lambda text, voice: generate_model_tts("kitten", text, voice),
+    "pocket": lambda text, voice: generate_model_tts("pocket", text, voice),
     "edge": lambda text, voice: asyncio.run(generate_edge_tts(text, voice)),
     "espeak": lambda text, voice: generate_espeak_tts(text, voice),
     "piper": lambda text, voice: generate_piper_tts(text, voice),
@@ -805,7 +863,7 @@ def engine_chain() -> list[str]:
     """The active engine first, then the fallbacks that can run here."""
     chain = [TTS_MODE]
     if TTS_FALLBACK:
-        chain += [m for m in TTS_MODES if m != TTS_MODE and mode_unsupported(m) is None]
+        chain += [m for m in FALLBACK_MODES if m != TTS_MODE and mode_unsupported(m) is None]
     return chain
 
 
@@ -818,7 +876,7 @@ def _short_error(exc: Exception) -> str:
 def generate_tts_audio_sync(text: str, voice: str) -> bytes:
     """Synthesize with the active engine, falling back down the chain.
 
-    Returns MP3 (edge) or WAV (Piper, SAPI, eSpeak) bytes; the player and the
+    Returns MP3 (edge, Azure) or WAV (the offline engines) bytes; the player and the
     browser both accept either.
     """
     global edge_down_until
@@ -865,6 +923,10 @@ def _release_engine(mode: str) -> None:
     global cached_voices
     if mode == "piper":
         piper_engine.unload_all()
+    elif mode in MODEL_ENGINES:
+        MODEL_ENGINES[mode].unload_all()
+    elif mode == "azure":
+        azure_engine.forget_voices()
     elif mode == "system" and sapi_engine.available():
         sapi_engine.close()
     elif mode == "edge":
@@ -877,6 +939,8 @@ def _load_engine(mode: str) -> None:
     if mode == "piper":
         # Switching to Piper is the user's choice: fetch the voice if needed.
         prepare_piper(download=True)
+    elif mode in MODEL_ENGINES:
+        prepare_model(mode)
     elif mode == "edge":
         edge_tts_module()
 
@@ -961,11 +1025,39 @@ def prepare_piper(download: bool = False) -> None:
     except Exception as exc:  # noqa: BLE001 - optional engine, never fatal
         app_log(f"Piper unavailable: {_short_error(exc)}", level="warn")
         return
-    if TTS_MODE == "piper" and main_loop and main_loop.is_running():
+    _announce_voices("piper")
+
+
+def _announce_voices(mode: str) -> None:
+    """Tell open pages the voice list again: a download changes its labels."""
+    if TTS_MODE == mode and main_loop and main_loop.is_running():
         asyncio.run_coroutine_threadsafe(
             broadcast(json.dumps({"type": "voices", "voices": get_active_voices()})),
             main_loop,
         )
+
+
+def prepare_model(mode: str) -> None:
+    """Download (first time) and load the picked Kitten or Pocket voice."""
+    engine, voice, name = MODEL_ENGINES[mode], voice_for(mode), ENGINE_NAMES[mode]
+    known = {v["name"] for v in engine.list_voices()}
+    try:
+        if voice not in known:
+            app_log(f"{name} has no voice {voice}, using {engine.DEFAULT_VOICE}", level="warn")
+            voice = engine.DEFAULT_VOICE
+        engine.ensure_voice(voice, log=app_log)
+        # Switched away or stopped during the download: load nothing.
+        if TTS_MODE == mode and not engine_stopping.is_set():
+            engine.preload(voice)
+            app_log(f"{name} voice ready: {voice}")
+    except Exception as exc:  # noqa: BLE001 - the fallback engines cover it
+        app_log(f"{name} unavailable: {_short_error(exc)}", level="warn")
+        return
+    _announce_voices(mode)
+
+
+def start_preparing(mode: str) -> None:
+    threading.Thread(target=prepare_model, args=(mode,), name=f"{mode}-prepare", daemon=True).start()
 
 
 def _no_window_flags() -> int:
@@ -1097,6 +1189,12 @@ def get_voices_for(mode: str) -> list[dict]:
         return piper_engine.list_voices()
     if mode == "espeak":
         return espeak_engine.list_voices() if espeak_engine.available() else []
+    if mode == "kitten":
+        return kitten_engine.list_voices()
+    if mode == "pocket":
+        return pocket_engine.list_voices()
+    if mode == "azure":
+        return azure_engine.list_voices()
     return get_cached_voices()
 
 
@@ -1747,7 +1845,7 @@ def make_http_server(
                 return
             parsed = urllib.parse.urlparse(self.path)
             if (
-                parsed.path in ("/api/voice", "/api/control", "/api/config", "/api/packs",
+                parsed.path in ("/api/voice", "/api/control", "/api/config", "/api/packs", "/api/azure",
                                 "/api/twitch/login", "/api/twitch/logout", "/api/twitch/test")
                 and self._reject_cross_origin()
             ):
@@ -1763,6 +1861,9 @@ def make_http_server(
                 return
             if parsed.path == "/api/packs":
                 self._handle_packs_request()
+                return
+            if parsed.path == "/api/azure":
+                self._handle_azure_request()
                 return
             if parsed.path.startswith("/api/twitch/"):
                 self._handle_twitch_request(parsed.path.rsplit("/", 1)[-1])
@@ -1785,8 +1886,30 @@ def make_http_server(
                 return
             if "piper" in ids or piper_engine.LANGUAGE_PACK in ids:
                 piper_engine.unload_all()
+                # These run on the same pack.
+                for engine in MODEL_ENGINES.values():
+                    engine.unload_all()
             packs.install_in_background(list(ids), log=app_log)
             self._send_json({"ok": True})
+
+        def _handle_azure_request(self):
+            """Save (after checking it with Azure) or remove the Speech key."""
+            body = self._read_json_body()
+            if not isinstance(body, dict) or body.get("action") not in ("save", "remove"):
+                self.send_error(400, "Expected an action: save or remove")
+                return
+            if body["action"] == "remove":
+                azure_engine.clear_account()
+                app_log("Azure Speech key removed")
+                self._send_json(azure_engine.status())
+                return
+            try:
+                count = azure_engine.save_account(str(body.get("key") or ""), str(body.get("region") or ""))
+            except (azure_engine.AzureError, OSError) as exc:
+                self._send_json({**azure_engine.status(), "error": str(exc)})
+                return
+            app_log(f"Azure Speech key saved: {count} voices in {azure_engine.status()['region']}")
+            self._send_json({**azure_engine.status(), "voices": count})
 
         def _handle_twitch_request(self, action: str):
             """Twitch alerts: login (device code), logout, test (speak a sample)."""
@@ -1824,7 +1947,7 @@ def make_http_server(
             self.send_error(404, "Not found")
 
         def _handle_voices_request(self, parsed):
-            """Voice list as JSON: the active engine's, or ?mode=edge|piper|system|espeak."""
+            """Voice list as JSON: the active engine's, or ?mode=<one of TTS_MODES>."""
             mode = urllib.parse.parse_qs(parsed.query).get("mode", [TTS_MODE])[0].lower()
             if mode not in TTS_MODES:
                 self.send_error(400, f"Unknown TTS mode: {mode}")
@@ -1855,6 +1978,11 @@ def make_http_server(
                     "tts_modes": [m for m in TTS_MODES if mode_unsupported(m) is None],
                     "tts_fallback": TTS_FALLBACK,
                     "piper_voice": PIPER_VOICE,
+                    "kitten_voice": KITTEN_VOICE,
+                    "pocket_voice": POCKET_VOICE,
+                    "azure_voice": AZURE_VOICE,
+                    # Whether a key is saved and its region, never the key.
+                    "azure": azure_engine.status(),
                     "piper_voices": piper_engine.installed_voices(),
                     "command_prefix": COMMAND_PREFIX,
                     "require_prefix": REQUIRE_PREFIX,
@@ -2035,6 +2163,10 @@ def make_http_server(
             new_piper_voice = str(merged.get("piper_voice") or PIPER_VOICE).strip()
             if new_piper_voice != PIPER_VOICE:
                 set_voice_for("piper", new_piper_voice)
+            for mode in ("kitten", "pocket", "azure"):
+                picked = merged.get(VOICE_KEYS[mode])
+                if isinstance(picked, str) and picked.strip():
+                    set_voice_for(mode, picked.strip())
             if isinstance(merged.get("tts_mode"), str) and not mode_unsupported(merged["tts_mode"].strip()):
                 switch_engine(merged["tts_mode"].strip())
             TTS_FALLBACK = bool(merged.get("tts_fallback", TTS_FALLBACK))
@@ -2125,7 +2257,7 @@ def make_http_server(
                 return
 
             self.send_response(200)
-            # Piper, SAPI and eSpeak return WAV, edge-tts MP3.
+            # The offline engines return WAV, edge-tts and Azure MP3.
             mime = "audio/wav" if audio[:4] == b"RIFF" else "audio/mpeg"
             self.send_header("Content-Type", mime)
             self.send_header("Content-Length", str(len(audio)))
@@ -2194,6 +2326,8 @@ async def main(argv: list[str] | None = None, console: bool = True) -> None:
     # happen. It still loads on demand if the active engine fails.
     if TTS_MODE == "piper":
         threading.Thread(target=prepare_piper, name="piper-prepare", daemon=True).start()
+    elif TTS_MODE in MODEL_ENGINES:
+        start_preparing(TTS_MODE)
     await load_third_party_emotes()
 
     # Host audio is enabled by default; config and CLI flags can override it.
@@ -2293,9 +2427,11 @@ def shutdown() -> None:
     player, audio_player = audio_player, None
     if player is not None:
         player.shutdown()
-    # End the Piper helper process and the SAPI thread: a restart in the
-    # same process starts them again on demand.
+    # End the helper processes and the SAPI thread: a restart in the same
+    # process starts them again on demand.
     piper_engine.unload_all()
+    for engine in MODEL_ENGINES.values():
+        engine.unload_all()
     if sapi_engine.available():
         sapi_engine.close()
 

@@ -4,6 +4,11 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      trial:
+        description: "Trial build: one exe with the engines inside, never published"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -11,6 +16,9 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      # A trial has no release to download its engine packs from.
+      TWITCHTTS_BUNDLE_ALL: ${{ inputs.trial && '1' || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -49,11 +57,18 @@ jobs:
         shell: cmd
         run: call build.bat
       - name: Exe and pack sizes
+        if: ${{ !inputs.trial }}
         shell: pwsh
         run: |
           Get-Item dist/twitchTTS.exe, dist/packs/*.zip | Format-Table Name, @{n="MB";e={[math]::Round($_.Length/1MB,1)}}
           Get-Content dist/packs/packs.json
+      - name: Smoke test (trial exe speaks with Kitten and Pocket)
+        if: ${{ inputs.trial }}
+        run: |
+          .venv\Scripts\python -m pip install psutil
+          .venv\Scripts\python tools\smoke_model_engines.py dist\twitchTTS.exe
       - name: Smoke test (engine starts, packs install, Piper synthesizes offline)
+        if: ${{ !inputs.trial }}
         shell: pwsh
         run: |
           # Packs come from dist\packs instead of the release (not published
@@ -124,13 +139,13 @@ jobs:
           .venv\Scripts\python tools\smoke_one_process.py dist\twitchTTS.exe
       - uses: actions/upload-artifact@v4
         with:
-          name: twitchTTS-windows
+          name: ${{ inputs.trial && 'twitchTTS-trial' || 'twitchTTS-windows' }}
           path: |
             dist/twitchTTS.exe
             dist/packs/*.zip
             dist/packs/packs.json
       - name: Publish release with the exe
-        if: startsWith(github.ref, 'refs/tags/')
+        if: startsWith(github.ref, 'refs/tags/') && !inputs.trial
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}

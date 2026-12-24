@@ -32,9 +32,12 @@ import urllib.request
 import webbrowser
 from tkinter import messagebox, ttk
 
+import azure_engine
 import espeak_engine
+import kitten_engine
 import packs
 import piper_engine
+import pocket_engine
 import twitch_events
 import ui_theme
 from config import get_config_path, load_config, save_config
@@ -72,7 +75,12 @@ def refresh_mode_labels() -> None:
         labels["System (offline)"] = "system"
     if espeak_engine.available():
         labels["eSpeak NG (offline, light)"] = "espeak"
+    if kitten_engine.available():
+        labels["Kitten (offline)"] = "kitten"
+    if pocket_engine.available():
+        labels["Pocket (offline, larger)"] = "pocket"
     labels["Neural (edge-tts)"] = "edge"
+    labels["Azure Speech (your key)"] = "azure"
     MODE_LABELS.clear()
     MODE_LABELS.update(labels)
     MODE_KEYS.clear()
@@ -607,6 +615,15 @@ class TwitchTTSShell:
 
     def _mode_selected(self, _event=None) -> None:
         key = MODE_LABELS.get(self.mode_var.get(), "edge")
+        if key == "azure" and not azure_engine.configured():
+            messagebox.showinfo(
+                "Azure Speech",
+                "Azure Speech needs the key of your own Speech resource.\n\n"
+                "Open Options > Voice, pick Azure Speech there, and paste the key and region.",
+                parent=self.root,
+            )
+            threading.Thread(target=self._load_voices, daemon=True).start()  # shows the old engine again
+            return
         self._post("/api/voice", {"mode": key})
         # The engine's "voice" event reloads the matching voice list; this
         # covers an engine too old to send one.
@@ -768,16 +785,19 @@ class TwitchTTSShell:
 
         # ---- Voice: engine first, then a voice from that engine's list.
         # Each engine keeps its own voice
-        # (tts_voice / piper_voice / system_voice / espeak_voice).
+        # (tts_voice / piper_voice / system_voice / espeak_voice / ...).
         voice_keys = {
             "edge": "tts_voice", "piper": "piper_voice",
             "system": "system_voice", "espeak": "espeak_voice",
+            "kitten": "kitten_voice", "pocket": "pocket_voice", "azure": "azure_voice",
         }
         chosen = {mode: str(cfg.get(key) or "") for mode, key in voice_keys.items()}
         if not chosen["piper"]:
             chosen["piper"] = "en_US-joe-medium"
         if not chosen["espeak"]:
             chosen["espeak"] = espeak_engine.DEFAULT_VOICE
+        for mode, engine in (("kitten", kitten_engine), ("pocket", pocket_engine), ("azure", azure_engine)):
+            chosen[mode] = chosen[mode] or engine.DEFAULT_VOICE
         start_mode = cfg.get("tts_mode", "edge")
         engine_var = tk.StringVar(value=MODE_KEYS.get(start_mode, next(iter(MODE_LABELS))))
         engine_box = ttk.Combobox(
@@ -785,6 +805,75 @@ class TwitchTTSShell:
             values=list(MODE_LABELS.keys()),
         )
         add_row(voice_tab, "Engine", engine_box)
+
+        # Azure only: the key and region of the user's own Speech resource.
+        # They go straight to the engine, which checks them with Azure and
+        # keeps the key in its own file; the key is never shown again.
+        azure_state = dict(cfg.get("azure") or {})
+        azure_key_var = tk.StringVar()
+        azure_region_var = tk.StringVar(value=azure_state.get("region", ""))
+        azure_key_entry = ttk.Entry(voice_tab, textvariable=azure_key_var, show="\u2022", width=36)
+        azure_region_entry = ttk.Entry(voice_tab, textvariable=azure_region_var, width=28)
+        azure_buttons = ttk.Frame(voice_tab)
+        azure_status = hint_label(voice_tab)
+        azure_status.config(wraplength=340, justify="left")
+        add_row(voice_tab, "Azure key (KEY 1)", azure_key_entry)
+        add_row(voice_tab, "Azure region", azure_region_entry,
+                hint_label(voice_tab, "As on the resource's Keys page, for example swedencentral."))
+        add_row(voice_tab, "", azure_buttons, azure_status)
+
+        def show_azure_status(text: str = "") -> None:
+            if not text:
+                text = "Key saved on this PC." if azure_state.get("key_set") else "No key saved yet."
+            azure_status.config(text=text)
+            azure_remove.config(state="normal" if azure_state.get("key_set") else "disabled")
+
+        def azure_request(payload: dict, waiting: str) -> None:
+            azure_save.config(state="disabled")
+            show_azure_status(waiting)
+
+            def finish(reply: dict | None) -> None:
+                if not win.winfo_exists():
+                    return
+                azure_save.config(state="normal")
+                if reply is None:
+                    show_azure_status("The engine did not answer. Try again when it is running.")
+                    return
+                azure_state.clear()
+                azure_state.update(reply)
+                if reply.get("error"):
+                    show_azure_status(reply["error"])
+                    return
+                azure_key_var.set("")
+                azure_region_var.set(reply.get("region", ""))
+                voice_cache.pop("azure", None)
+                if current_mode["key"] == "azure":
+                    show_engine()
+                show_azure_status(
+                    f"The key works: {reply['voices']} voices. Pick one below and save."
+                    if "voices" in reply else ""
+                )
+
+            def work() -> None:
+                reply = self._post_json("/api/azure", payload, timeout=30.0)
+                self._on_tk(lambda: finish(reply))
+
+            threading.Thread(target=work, name="azure-key", daemon=True).start()
+
+        azure_save = ttk.Button(
+            azure_buttons, text="Check and save key",
+            command=lambda: azure_request(
+                {"action": "save", "key": azure_key_var.get().strip(), "region": azure_region_var.get().strip()},
+                "Checking with Azure...",
+            ),
+        )
+        azure_save.pack(side="left")
+        azure_remove = ttk.Button(
+            azure_buttons, text="Remove key",
+            command=lambda: azure_request({"action": "remove"}, "Removing..."),
+        )
+        azure_remove.pack(side="left", padx=(8, 0))
+        show_azure_status()
 
         # Piper only: pick a model size first, then a voice of that size.
         quality_var = tk.StringVar()
@@ -799,6 +888,7 @@ class TwitchTTSShell:
         voice_cache: dict[str, list] = {start_mode: voices}
         current_mode = {"key": None}
         voice_hint = hint_label(voice_tab)
+        voice_hint.config(wraplength=340, justify="left")
         add_row(voice_tab, "Voice", voice_box, voice_hint)
         quality_names = {
             "x_low": "Extra low (smallest)", "low": "Low", "medium": "Medium", "high": "High (largest)",
@@ -874,19 +964,19 @@ class TwitchTTSShell:
             remember_voice()
             mode = MODE_LABELS.get(engine_var.get(), "edge")
             current_mode["key"] = mode
-            for widget in quality_rows:
-                if mode == "piper":
+            for only_for, widget in engine_rows:
+                if mode == only_for:
                     widget.grid()
                 else:
                     widget.grid_remove()
             if mode == "piper":
                 show_piper()
                 return
-            if mode not in voice_cache:
+            if mode not in voice_cache and not (mode == "azure" and not azure_state.get("key_set")):
                 voice_cache[mode] = self._api(f"/api/voices?mode={mode}", timeout=25.0) or []
             by_label.clear()
             options = []
-            for v in voice_cache[mode]:
+            for v in voice_cache.get(mode, []):
                 if not isinstance(v, dict) or not v.get("name"):
                     continue
                 label = v.get("label") or v["name"]
@@ -904,6 +994,11 @@ class TwitchTTSShell:
                 label = next((lb for lb in options if lb.startswith("en-US-JennyNeural")), options[0])
             voice_var.set(label or want or ("(system default)" if mode == "system" else ""))
             hints = {
+                "kitten": "Small and quick. A new language downloads about 15 MB when you save.",
+                "pocket": "The most natural offline voices, about a second per message. "
+                          "The first voice downloads about 130 MB when you save.",
+                "azure": "Uses your own Azure quota. Voices with a style, such as whispering, are listed too."
+                if azure_state.get("key_set") else "Paste your key above first; the voices then appear here.",
                 "espeak": "Lightest engine. Add +f1..+f5 or +m1..+m7 for other voices (e.g. en-us+f3).",
             }
             voice_hint.config(text=hints.get(mode, ""))
@@ -1120,15 +1215,22 @@ class TwitchTTSShell:
             hint_label(alerts_tab, "Leave empty to use the app's own."),
         )
 
-        quality_rows: list[tk.Widget] = []
+        # Rows that only one engine uses: (engine, widget).
+        engine_rows: list[tuple[str, tk.Widget]] = []
+        only_for = {
+            quality_box: "piper", azure_key_entry: "azure",
+            azure_region_entry: "azure", azure_buttons: "azure",
+        }
         for tab, rows in tab_rows.items():
             grid_row = 0
             for label, widget, hint in rows:
                 label_widget = ttk.Label(tab, text=label)
                 label_widget.grid(row=grid_row, column=0, sticky="w", padx=(0, 8), pady=3)
                 widget.grid(row=grid_row, column=1, sticky="w", pady=3)
-                if widget is quality_box:
-                    quality_rows.extend((label_widget, widget))
+                if widget in only_for:
+                    engine_rows.extend(
+                        (only_for[widget], w) for w in (label_widget, widget, hint) if w is not None
+                    )
                 grid_row += 1
                 if hint is not None:
                     hint.grid(row=grid_row, column=1, sticky="w")
@@ -1168,6 +1270,9 @@ class TwitchTTSShell:
                 "system_voice": chosen["system"],
                 "espeak_voice": chosen["espeak"].strip() or espeak_engine.DEFAULT_VOICE,
                 "piper_voice": chosen["piper"].strip() or "en_US-joe-medium",
+                "kitten_voice": chosen["kitten"],
+                "pocket_voice": chosen["pocket"],
+                "azure_voice": chosen["azure"],
                 "command_prefix": prefix_var.get().strip() or "!tts",
                 "require_prefix": require_prefix_var.get(),
                 "cooldown_seconds": int(float(cooldown_var.get() or 0)),
@@ -1202,6 +1307,14 @@ class TwitchTTSShell:
             }
 
         def save() -> bool:
+            if current_mode["key"] == "azure" and not azure_state.get("key_set"):
+                messagebox.showinfo(
+                    "Twitch TTS Options",
+                    "Azure Speech needs a key first: paste it with its region and press "
+                    '"Check and save key", or pick another engine.',
+                    parent=win,
+                )
+                return False
             try:
                 payload = collect()
                 data = json.dumps(payload).encode("utf-8")
@@ -1534,6 +1647,12 @@ def main() -> None:
         import piper_engine
 
         piper_engine.worker_main()
+        return
+    if "--kitten-worker" in sys.argv:
+        kitten_engine.worker_main()
+        return
+    if "--pocket-worker" in sys.argv:
+        pocket_engine.worker_main()
         return
     if "--engine" in sys.argv:
         _run_engine_only()

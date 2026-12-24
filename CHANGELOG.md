@@ -6,6 +6,22 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- Two more offline engines, both English-first and free: **Kitten** (Kitten
+  TTS 2 Nano, 37 voices in 8 languages, about 15 MB per language, under half
+  a second per message) and **Pocket** (Pocket TTS, 19 voices, about 130 MB,
+  about a second per message). They run on the Piper engine's libraries, in
+  helper processes that end when you switch away, and download their voices
+  when first picked.
+- **Azure Speech** engine for people with their own Azure key. Paste the key
+  and region in Options > Voice; they are checked with Azure and kept in
+  `azure_speech.json` on this PC, never in `config.json` or the local API.
+  Voices that can whisper, shout or sound excited are listed with those
+  styles.
+- None of the three is ever used as a fallback, so an Azure quota is only
+  spent when Azure is the picked engine.
+
 ### Fixed
 
 - The engine and voice picked in the main window are remembered after the

@@ -15,8 +15,8 @@ accordance with their terms.
 | [Pillow](https://github.com/python-pillow/Pillow) | HPND (MIT-like) | Tray icon drawing |
 | [miniaudio](https://github.com/irmen/miniaudio) | MIT (public domain core) | MP3 decoding for host audio |
 | [piper-tts](https://github.com/OHF-Voice/piper1-gpl) | **GPL-3.0-or-later** (bundles espeak-ng data, GPL-3.0) | Offline neural speech synthesis |
-| [ONNX Runtime](https://github.com/microsoft/onnxruntime) | MIT | Runs Piper voice models |
-| [NumPy](https://github.com/numpy/numpy) | BSD-3-Clause | Audio arrays in Piper |
+| [ONNX Runtime](https://github.com/microsoft/onnxruntime) | MIT | Runs the Piper, Kitten and Pocket models |
+| [NumPy](https://github.com/numpy/numpy) | BSD-3-Clause | Audio arrays in Piper, Kitten and Pocket |
 
 [eSpeak NG](https://github.com/espeak-ng/espeak-ng) (**GPL-3.0-or-later**)
 is an optional engine. The app runs the separate `espeak-ng` program,
@@ -33,6 +33,20 @@ SAPI voices in-process in the Windows build.
 Piper voice models are downloaded at runtime, not bundled. Each has its own
 dataset license (see its `MODEL_CARD` on Hugging Face); the default
 `en_US-joe-medium` is CC0.
+
+The Kitten and Pocket models are also downloaded at runtime, when picked:
+
+- [Kitten TTS 2 Nano](https://github.com/KittenML/KittenTTS) by KittenML:
+  Apache-2.0. `kitten_engine.py` maps phonemes the way
+  [misaki](https://github.com/hexgrad/misaki) (Apache-2.0) does.
+- [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) by Kyutai: CC BY 4.0,
+  in the [ONNX export](https://huggingface.co/KevinAHM/pocket-tts-onnx) by
+  KevinAHM. Its voices come from
+  [kyutai/tts-voices](https://huggingface.co/kyutai/tts-voices): Alba by Alba
+  MacKenna (CC BY 4.0); Anna, Azelma, Charles, Eponine, Eve, Fantine, George,
+  Jane, Mary, Michael, Paul and Vera from the
+  [VCTK corpus](https://datashare.ed.ac.uk/handle/10283/3443) (CC BY 4.0);
+  Bill, Caro, Javert, Marius, Peter and Stuart (CC0).
 
 ## GPL notice (Windows downloads)
 
