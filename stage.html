@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Twitch TTS Stage</title>
+<!--
+  OBS browser source, 1920x1080, transparent. Turn on Options > Stage first.
+  Nothing animates while nothing happens, so an idle Stage costs OBS nothing
+  to redraw.
+-->
+<style>
+  :root { --ink: #1b1325; --body: #9146ff; --body-dark: #6a26cf; --cone: #2b1d3d; --u: 1vh; }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; overflow: hidden; background: transparent; }
+  body { font: 700 calc(2.6 * var(--u)) "Segoe UI", "Noto Sans", system-ui, sans-serif; color: #fff; }
+  #glass { position: fixed; inset: 0; }
+  #actor { position: fixed; bottom: 0; right: calc(5 * var(--u));
+           width: calc(24 * var(--u)); height: calc(30 * var(--u)); transition: transform .35s cubic-bezier(.5,-.4,.7,1); }
+  body.left #actor { right: auto; left: calc(5 * var(--u)); }
+  body.gone #actor { transform: translateY(115%); }
+  #creature { position: absolute; inset: 0; transform-origin: 50% 100%; }
+  #creature svg { width: 100%; height: 100%; overflow: visible; display: block; }
+  #stuck { position: absolute; inset: 0; }
+
+  .cone { transform-origin: 100px 172px; }
+  .talking .cone { animation: talk .34s ease-in-out infinite; }
+  .talking .jaw { animation: jaw .34s ease-in-out infinite; }
+  @keyframes talk { 0%, 100% { transform: scale(.92, .55); } 45% { transform: scale(1.06, 1.12); } 70% { transform: scale(1, .8); } }
+  @keyframes jaw { 0%, 100% { transform: translateY(0); } 45% { transform: translateY(-5px); } }
+  .lid { transform: scaleY(0); }
+  .lid.l { transform-origin: 66px 48px; } .lid.r { transform-origin: 134px 48px; }
+  .blink .lid { transform: scaleY(1); }
+  .face-hit, .face-happy { display: none; }
+  .hit .face-open, .happy .face-open { display: none; }
+  .hit .face-hit, .happy:not(.hit) .face-happy { display: block; }
+
+  .fly { position: absolute; width: calc(11 * var(--u)); height: calc(11 * var(--u));
+         margin: calc(-5.5 * var(--u)) 0 0 calc(-5.5 * var(--u)); will-change: transform; }
+  .splat { position: absolute; width: calc(19 * var(--u)); height: calc(19 * var(--u));
+           margin: calc(-9.5 * var(--u)) 0 0 calc(-9.5 * var(--u)); }
+  #stuck .splat { width: calc(12 * var(--u)); height: calc(12 * var(--u)); margin: calc(-6 * var(--u)) 0 0 calc(-6 * var(--u)); }
+  .fly svg, .splat svg { width: 100%; height: 100%; overflow: visible; display: block; }
+  .who { position: absolute; transform: translate(-50%, 0); white-space: nowrap; padding: .15em .6em;
+         background: var(--ink); border-radius: .5em; }
+  #bubble { position: fixed; bottom: calc(8 * var(--u)); right: calc(7 * var(--u)); max-width: 46vw; padding: .5em .9em;
+            font-size: calc(3.6 * var(--u)); color: var(--ink); background: #fff; border: calc(.5 * var(--u)) solid var(--ink);
+            border-radius: .8em; opacity: 0; transform: translateY(1em); transition: opacity .2s, transform .2s; }
+  body.left #bubble { right: auto; left: calc(7 * var(--u)); }
+  #bubble.on { opacity: 1; transform: none; }
+</style>
+</head>
+<body>
+<div id="actor">
+  <div id="creature">
+    <svg viewBox="0 0 200 250" aria-hidden="true">
+      <g stroke="var(--ink)" stroke-width="8" stroke-linejoin="round" stroke-linecap="round">
+        <path d="M58 226v20M142 226v20" fill="none" stroke-width="14"/>
+        <path d="M50 24 34 2M150 24l16-22" fill="none"/>
+        <circle cx="34" cy="2" r="9" fill="#ffd23f"/><circle cx="166" cy="2" r="9" fill="#ffd23f"/>
+        <rect x="14" y="20" width="172" height="212" rx="30" fill="var(--body)"/>
+        <path d="M18 196q0 32 28 32h108q28 0 28-32" fill="var(--body-dark)" stroke="none"/>
+        <g class="jaw">
+          <g class="face-open">
+            <circle cx="66" cy="74" r="25" fill="#fff"/><circle cx="134" cy="74" r="25" fill="#fff"/>
+            <g fill="var(--ink)" stroke="none"><circle cx="70" cy="77" r="11"/><circle cx="130" cy="77" r="11"/></g>
+            <g fill="#fff" stroke="none"><circle cx="74" cy="72" r="4"/><circle cx="134" cy="72" r="4"/></g>
+            <rect class="lid l" x="41" y="49" width="50" height="50" rx="25" fill="var(--body-dark)"/>
+            <rect class="lid r" x="109" y="49" width="50" height="50" rx="25" fill="var(--body-dark)"/>
+          </g>
+          <path class="face-hit" d="m50 60 28 14-28 14M150 60l-28 14 28 14" fill="none" stroke-width="10"/>
+          <path class="face-happy" d="M44 82q22-30 44 0M112 82q22-30 44 0" fill="none" stroke-width="10"/>
+        </g>
+        <circle cx="100" cy="172" r="46" fill="#d9c7f5"/>
+        <g class="cone"><circle cx="100" cy="172" r="33" fill="var(--cone)"/><circle cx="100" cy="172" r="13" fill="#ff5c8a" stroke-width="5"/></g>
+      </g>
+    </svg>
+    <div id="stuck"></div>
+  </div>
+</div>
+<div id="glass"></div>
+<div id="bubble" role="status"></div>
+
+<script>
+const INK = '#1b1325';
+const ART = {
+  tomato: `<svg viewBox="0 0 100 100"><g stroke="${INK}" stroke-width="6" stroke-linejoin="round"><path d="M50 24c26-10 44 6 44 30S74 94 50 94 6 78 6 54s18-40 44-30z" fill="#e5383b"/><path d="M50 26 30 14l4 16-16 4 18 8 14-8 14 8 18-8-16-4 4-16z" fill="#4caf50"/></g><path d="M20 56q2-14 12-18" fill="none" stroke="#ff9b9b" stroke-width="7" stroke-linecap="round"/></svg>`,
+  egg: `<svg viewBox="0 0 100 100"><path d="M50 6c20 0 34 30 34 52S70 94 50 94 16 80 16 58 30 6 50 6z" fill="#fff4e0" stroke="${INK}" stroke-width="6"/><path d="M30 52q3-18 12-26" fill="none" stroke="#fff" stroke-width="7" stroke-linecap="round"/></svg>`,
+  rose: `<svg viewBox="0 0 100 100"><g stroke="${INK}" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"><path d="M50 50q4 26-6 46" fill="none" stroke="#2e7d32" stroke-width="8"/><path d="M48 76q18-14 30-4-12 16-30 4z" fill="#4caf50"/><path d="M50 58C24 58 20 36 26 14l14 8L50 6l10 16 14-8c6 22 2 44-24 44z" fill="#ff3d6e"/><path d="M36 30q14 16 28 0" fill="none"/></g></svg>`,
+  heart: `<svg viewBox="0 0 100 100"><path d="M50 88C10 58 8 36 18 24s26-8 32 6c6-14 22-18 32-6s8 34-32 64z" fill="#ff3d6e" stroke="${INK}" stroke-width="6" stroke-linejoin="round"/></svg>`,
+};
+const JUICE = { tomato: ['#e5383b', '#ff8a80'], egg: ['#fffaf0', '#ffb703'] };
+const MAX_SPLATS = 24;
+const FLIGHT_MS = 620;
+
+const $ = (id) => document.getElementById(id);
+const actor = $('actor'), creature = $('creature'), stuck = $('stuck'), glass = $('glass'), bubble = $('bubble');
+const rand = (lo, hi) => lo + Math.random() * (hi - lo);
+const vh = () => innerHeight / 100;
+
+function add(parent, className, html) {
+  const el = document.createElement('div');
+  el.className = className;
+  if (html) el.innerHTML = html;
+  parent.append(el);
+  return el;
+}
+
+/** A blob with uneven arms and a few loose drops, different every time. */
+function splatSvg(item) {
+  const [main, inner] = JUICE[item];
+  const n = 9, pts = [];
+  for (let i = 0; i < n * 2; i++) {
+    const a = (i / (n * 2)) * Math.PI * 2, r = i % 2 ? rand(27, 32) : rand(38, 56);
+    pts.push([50 + Math.cos(a) * r, 50 + Math.sin(a) * r]);
+  }
+  const mid = (a, b) => `${((a[0] + b[0]) / 2).toFixed(1)} ${((a[1] + b[1]) / 2).toFixed(1)}`;
+  let d = `M${mid(pts.at(-1), pts[0])}`;
+  pts.forEach((p, i) => { d += `Q${p[0].toFixed(1)} ${p[1].toFixed(1)} ${mid(p, pts[(i + 1) % pts.length])}`; });
+  let drops = '';
+  for (let i = 0; i < 5; i++) {
+    const a = rand(0, 6.28), r = rand(48, 62);
+    drops += `<circle cx="${(50 + Math.cos(a) * r).toFixed(1)}" cy="${(50 + Math.sin(a) * r).toFixed(1)}" r="${rand(2, 5).toFixed(1)}"/>`;
+  }
+  const yolk = item === 'egg'
+    ? `<circle cx="52" cy="48" r="14" fill="${inner}"/>`
+    : `<g fill="${inner}"><circle cx="42" cy="44" r="4"/><circle cx="58" cy="52" r="3"/><circle cx="48" cy="60" r="3.5"/></g>`;
+  return `<svg viewBox="0 0 100 100"><g fill="${main}" stroke="${INK}" stroke-opacity=".35" stroke-width="2"><path d="${d}Z"/>${drops}</g>${yolk}</svg>`;
+}
+
+let faceTimer;
+function face(name, ms) {
+  clearTimeout(faceTimer);
+  creature.classList.remove('hit', 'happy');
+  creature.classList.add(name);
+  faceTimer = setTimeout(() => creature.classList.remove(name), ms);
+}
+
+function fadeOut(el, delay, drip) {
+  el.animate([{ opacity: 1, transform: 'none' }, { opacity: 1, transform: `translateY(${drip * .7}px)`, offset: .75 },
+              { opacity: 0, transform: `translateY(${drip}px)` }], { duration: 1600, delay, easing: 'ease-in' })
+    .finished.then(() => el.remove(), () => el.remove());
+}
+
+/** Where the character stands, also while it is ducking or coming back. */
+function actorBox() {
+  const { offsetLeft: left, offsetTop: top, offsetWidth: width, offsetHeight: height } = actor;
+  return { left, top, width, height, right: left + width, bottom: top + height };
+}
+
+let tagSlot = 0;
+function land(item, x, y, user) {
+  const box = actorBox();
+  const hit = !document.body.classList.contains('gone')
+    && x > box.left && x < box.right && y > box.top && y < box.bottom;
+  if (user) {
+    const tag = add(glass, 'who');
+    tag.textContent = user;
+    tag.style.left = `${Math.max(8 * vh(), Math.min(innerWidth - 8 * vh(), x))}px`;
+    // Take turns at four heights, so names stay readable when many land at once.
+    tagSlot = (tagSlot + 1) % 4;
+    tag.style.top = `${Math.max(0, (hit ? box.top : y - 9 * vh()) - (5 + tagSlot * 4.6) * vh())}px`;
+    fadeOut(tag, 1200, -2 * vh());
+  }
+  if (item === 'rose') {
+    if (hit) {
+      face('happy', 2600);
+      stuck.replaceChildren();  // a rose cleans it up
+    }
+    for (let i = 0; i < 5; i++) {
+      const heart = add(glass, 'fly', ART.heart);
+      heart.style.left = `${x + rand(-7, 7) * vh()}px`;
+      heart.style.top = `${y}px`;
+      heart.animate([{ transform: 'scale(.2)', opacity: 1 }, { transform: `translateY(${-rand(14, 26) * vh()}px) scale(${rand(.35, .7)})`, opacity: 0 }],
+        { duration: rand(900, 1500), easing: 'ease-out' }).finished.then(() => heart.remove(), () => heart.remove());
+    }
+    return;
+  }
+  const splat = add(hit ? stuck : glass, 'splat', splatSvg(item));
+  splat.style.left = `${hit ? x - box.left : x}px`;
+  splat.style.top = `${hit ? y - box.top : y}px`;
+  splat.firstChild.animate([{ transform: 'scale(.3)' }, { transform: 'scale(1.12)' }, { transform: 'scale(1)' }], { duration: 180 });
+  fadeOut(splat, hit ? 6000 : 3500, (hit ? 1.5 : 7) * vh());
+  if (hit) {
+    face('hit', 900);
+    creature.animate([{ transform: 'none' }, { transform: 'scale(1.14,.8)' }, { transform: `rotate(${rand(-7, 7)}deg) scale(.95,1.06)` }, { transform: 'none' }],
+      { duration: 420, easing: 'ease-out' });
+  }
+  const splats = document.querySelectorAll('.splat');
+  if (splats.length > MAX_SPLATS) splats[0].remove();
+}
+
+function throwItem({ item, x, y, user }) {
+  if (!ART[item]) return;
+  const box = actorBox();
+  const tx = x === undefined ? box.left + box.width * rand(.25, .75) : x * innerWidth;
+  const ty = y === undefined ? box.top + box.height * rand(.2, .7) : y * innerHeight;
+  const sx = tx + rand(-45, 45) * vh(), sy = innerHeight + 14 * vh();
+  const el = add(glass, 'fly', ART[item]);
+  const spin = rand(300, 620) * (Math.random() < .5 ? -1 : 1);
+  const frames = [];
+  for (let i = 0; i <= 12; i++) {
+    const t = i / 12, arc = Math.sin(t * Math.PI) * 16 * vh();
+    frames.push({ transform: `translate(${sx + (tx - sx) * t}px, ${sy + (ty - sy) * t - arc}px) rotate(${spin * t}deg) scale(${2.2 - 1.4 * t})` });
+  }
+  el.animate(frames, { duration: FLIGHT_MS, easing: 'cubic-bezier(.3,.6,.7,1)', fill: 'forwards' }).finished
+    .then(() => { el.remove(); land(item, tx, ty, user); }, () => el.remove());
+}
+
+let goneTimer;
+function booed(line) {
+  document.body.classList.add('gone');
+  bubble.textContent = line;
+  bubble.classList.toggle('on', Boolean(line));
+  clearTimeout(goneTimer);
+  goneTimer = setTimeout(() => {
+    bubble.classList.remove('on');
+    stuck.replaceChildren();
+    document.body.classList.remove('gone');
+  }, 4000);
+}
+
+setInterval(() => {
+  creature.classList.add('blink');
+  setTimeout(() => creature.classList.remove('blink'), 130);
+}, 4700);
+
+function onStage(msg) {
+  if (msg.event === 'throw') throwItem(msg);
+  else if (msg.event === 'voice') creature.classList.toggle('talking', msg.speaking);
+  else if (msg.event === 'booed') setTimeout(booed, FLIGHT_MS + 250, msg.line);  // after the last hit
+  else if (msg.event === 'side') document.body.classList.toggle('left', msg.side === 'left');
+}
+
+async function start() {
+  // OBS may load this before the app is up: keep trying.
+  try {
+    const cfg = await (await fetch('/api/config')).json();
+    onStage({ event: 'side', side: cfg.stage.side });
+    const stream = new EventSource(`http://${location.hostname}:${cfg.stream_port}`);
+    stream.onmessage = (e) => {
+      const msg = JSON.parse(e.data);
+      if (msg.type === 'stage') onStage(msg);
+    };
+    // The app went away mid-sentence: close the mouth. EventSource reconnects.
+    stream.onerror = () => creature.classList.remove('talking');
+  } catch {
+    setTimeout(start, 3000);
+  }
+}
+start();
+</script>
+</body>
+</html>

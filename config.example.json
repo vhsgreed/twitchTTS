@@ -37,6 +37,21 @@
     "min_bits": 1,
     "templates": {}
   },
+  "stage": {
+    "enabled": false,
+    "chat_commands": true,
+    "side": "right",
+    "boo_count": 3,
+    "boo_line": "Tough crowd.",
+    "cooldown_seconds": 1,
+    "panel_title": "Throw something at the voice",
+    "lines": [
+      "Drink some water.",
+      "Behind you!",
+      "I have been awake for 300 years.",
+      "That was on purpose."
+    ]
+  },
   "audio": {
     "enabled": true,
     "volume": 0.8,

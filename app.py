@@ -36,6 +36,7 @@ import packs
 import piper_engine
 import sapi_engine
 import power_events
+import stage as stage_mod
 import twitch_events
 from config import get_config_dir, get_config_path, load_config, save_config
 from emotes import fetch_emote_names
@@ -488,6 +489,8 @@ def header_origin(request_text: str) -> str | None:
 
 
 STATIC_TOP_LEVEL = {"/", "/index.html", "/styles.css", "/favicon.ico"}
+# The OBS overlay: served while the Stage is on, even with the web UI off.
+STAGE_PAGE = "/stage.html"
 STATIC_PREFIXES = ("/assets/",)
 STATIC_EXTENSIONS = (".html", ".css", ".js", ".svg", ".png", ".jpg", ".jpeg",
                      ".webp", ".gif", ".ico", ".woff", ".woff2")
@@ -498,13 +501,20 @@ def web_ui_active() -> bool:
     return WEB_UI_ENABLED or not audio_enabled
 
 
+def page_served(path: str) -> bool:
+    """Whether this static file's feature is turned on."""
+    if path == STAGE_PAGE:
+        return stage.settings["enabled"]
+    return web_ui_active()
+
+
 def static_path_allowed(path: str) -> bool:
     """Only the UI files are public.
 
     Everything else in the bundle directory (config.json, sources, voice
     files) must stay unreachable, both in a checkout and in a frozen build.
     """
-    if path in STATIC_TOP_LEVEL:
+    if path in STATIC_TOP_LEVEL or path == STAGE_PAGE:
         return True
     if not path.startswith(STATIC_PREFIXES):
         return False
@@ -607,7 +617,7 @@ def audio_worker() -> None:
             continue
         if audio_player is None:
             continue
-        if not audio_player.play(mp3):
+        if not audio_player.play(mp3, alert):
             continue
         if not alert:
             speakers.mark_spoken(user)
@@ -652,6 +662,31 @@ def read_by_alerts(tags: dict) -> bool:
     if tags.get("custom-reward-id") and "redeem" in subscribed:
         return True
     return False
+
+
+def stage_emit(event: dict) -> None:
+    """Send a Stage event to the OBS overlay. Any thread."""
+    if main_loop and main_loop.is_running():
+        payload = json.dumps({"type": "stage", **event})
+        asyncio.run_coroutine_threadsafe(broadcast(payload), main_loop)
+
+
+def stage_speak(text: str) -> None:
+    """Speak a Stage line, unless chat is already piling up."""
+    if speech_queue is not None and speech_queue.qsize() < 3:
+        enqueue_speech("Stage", text, alert=True)
+
+
+def stage_skip() -> None:
+    if audio_player is not None:
+        audio_player.skip()
+    app_log("Viewers booed the voice off this message")
+
+
+stage = stage_mod.Stage(stage_emit, stage_speak, stage_skip, CONFIG.get("stage"))
+stage_link = stage_mod.StageLink(
+    str(Path(get_config_dir()) / "stage_link.json"), stage, app_log
+)
 
 
 def _console_key(key: str) -> None:
@@ -1414,6 +1449,9 @@ async def _read_twitch_chat(reader: asyncio.StreamReader, writer: asyncio.Stream
             handle_voice_command(user, raw_text[6:].strip())
             continue
 
+        if stage.handle_chat(user, raw_text):
+            continue
+
         if read_by_alerts(parsed["tags"]):
             continue
 
@@ -1621,7 +1659,7 @@ def make_http_server(
             if (
                 parsed.path
                 in ("/api/tts", "/api/voices", "/api/piper/catalog", "/api/config", "/api/status",
-                    "/api/packs", "/api/twitch/status")
+                    "/api/packs", "/api/twitch/status", "/api/stage/status")
                 and self._reject_cross_origin()
             ):
                 return
@@ -1683,12 +1721,15 @@ def make_http_server(
             if parsed.path == "/api/twitch/status":
                 self._send_json(twitch_alerts.status())
                 return
+            if parsed.path == "/api/stage/status":
+                self._send_json(stage_link.status())
+                return
             self.path = parsed.path
             if not static_path_allowed(parsed.path):
                 self.send_error(404, "Not found")
                 return
-            if not web_ui_active():
-                self.send_error(404, "Web interface is turned off (Options > General)")
+            if not page_served(parsed.path):
+                self.send_error(404, "This page is turned off in Options")
                 return
             super().do_GET()
 
@@ -1697,8 +1738,8 @@ def make_http_server(
             if not static_path_allowed(urllib.parse.urlparse(self.path).path):
                 self.send_error(404, "Not found")
                 return None
-            if not web_ui_active():
-                self.send_error(404, "Web interface is turned off (Options > General)")
+            if not page_served(urllib.parse.urlparse(self.path).path):
+                self.send_error(404, "This page is turned off in Options")
                 return None
             return super().send_head()
 
@@ -1709,7 +1750,8 @@ def make_http_server(
             parsed = urllib.parse.urlparse(self.path)
             if (
                 parsed.path in ("/api/voice", "/api/control", "/api/config", "/api/packs",
-                                "/api/twitch/login", "/api/twitch/logout", "/api/twitch/test")
+                                "/api/twitch/login", "/api/twitch/logout", "/api/twitch/test",
+                                "/api/stage/link", "/api/stage/test")
                 and self._reject_cross_origin()
             ):
                 return
@@ -1728,8 +1770,29 @@ def make_http_server(
             if parsed.path.startswith("/api/twitch/"):
                 self._handle_twitch_request(parsed.path.rsplit("/", 1)[-1])
                 return
+            if parsed.path.startswith("/api/stage/"):
+                self._handle_stage_request(parsed.path.rsplit("/", 1)[-1])
+                return
             self._read_json_body()
             self.send_error(404, "Not found")
+
+        def _handle_stage_request(self, action: str):
+            """The Stage: link (extension pairing code, empty unlinks), test (throw)."""
+            body = self._read_json_body()
+            body = body if isinstance(body, dict) else {}
+            if action == "link" and isinstance(body.get("code"), str):
+                try:
+                    stage_link.set_code(body["code"])
+                except (ValueError, OSError) as exc:
+                    self._send_json({"error": str(exc)})
+                    return
+                self._send_json(stage_link.status())
+                return
+            if action == "test":
+                thrown = stage.throw(str(body.get("item", "tomato")), "test", "you")
+                self._send_json({"ok": thrown})
+                return
+            self.send_error(400, "Unknown stage request")
 
         def _handle_packs_request(self):
             """{"install": [ids]}: download engine packs in the background.
@@ -1833,6 +1896,7 @@ def make_http_server(
                     "multi_chatter_window_seconds": int(speakers.multi_window),
                     "session_chatters": speakers.chatters(),
                     "twitch_events": twitch_alerts.settings,
+                    "stage": stage.settings,
                     "twitch_client_id": str(CONFIG.get("twitch_client_id") or ""),
                     "audio_enabled": audio_enabled,
                     "audio": {
@@ -1927,6 +1991,8 @@ def make_http_server(
 
             if "twitch_events" in merged:
                 merged["twitch_events"] = twitch_events.normalize_settings(merged["twitch_events"])
+            if "stage" in merged:
+                merged["stage"] = stage_mod.normalize_settings(merged["stage"])
             if "twitch_client_id" in merged:
                 merged["twitch_client_id"] = str(merged["twitch_client_id"] or "").strip()
 
@@ -1971,6 +2037,10 @@ def make_http_server(
                     twitch_alerts.configure(
                         merged["twitch_events"], str(merged.get("twitch_client_id") or "")
                     )
+            if "stage" in body and merged["stage"] != stage.settings:
+                stage.configure(merged["stage"])
+                stage_emit({"event": "side", "side": stage.settings["side"]})
+                stage_link.refresh()
             WEB_UI_ENABLED = bool(merged.get("web_ui", WEB_UI_ENABLED))
             merged_audio = merged.get("audio")
             if isinstance(merged_audio, dict):
@@ -2181,6 +2251,7 @@ async def main(argv: list[str] | None = None, console: bool = True) -> None:
                 )
             else:
                 audio_player = player
+                player.on_clip = stage.clip_changed
                 audio_enabled = True
                 speech_queue = queue.Queue(maxsize=QUEUE_SIZE)
                 app_log("Host audio enabled")
@@ -2208,6 +2279,7 @@ async def main(argv: list[str] | None = None, console: bool = True) -> None:
         await asyncio.gather(
             twitch_listener(),
             twitch_alerts.run(),
+            stage_link.run(),
             sse_heartbeat(),
             server.serve_forever(),
         )

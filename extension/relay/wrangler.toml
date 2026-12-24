@@ -1,0 +1,13 @@
+# The Stage relay: a Cloudflare Worker with one Durable Object per channel.
+# Runs on Cloudflare's free plan. See ../README.md.
+name = "twitchtts-stage"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+[[durable_objects.bindings]]
+name = "CHANNELS"
+class_name = "Channel"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Channel"]

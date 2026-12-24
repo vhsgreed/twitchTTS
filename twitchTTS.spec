@@ -39,7 +39,7 @@ PACK_OUT = ROOT / "dist" / "packs"
 
 datas = [
     (str(ROOT / name), ".")
-    for name in ("index.html", "styles.css", "config.example.json", "LICENSE.md", "THIRD-PARTY-SOFTWARE.md")
+    for name in ("index.html", "styles.css", "stage.html", "config.example.json", "LICENSE.md", "THIRD-PARTY-SOFTWARE.md")
 ]
 datas += collect_data_files("piper_tts")
 binaries = collect_dynamic_libs("piper_tts") + collect_dynamic_libs("onnxruntime")

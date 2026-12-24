@@ -133,7 +133,9 @@ class AudioPlayer:
         self._log = log or (lambda _message: None)
         self._reset_requested = threading.Event()
         self._reopen_failed = False
-        self._queue: queue.Queue[bytes] = queue.Queue(maxsize=max(1, int(queue_size)))
+        self._queue: queue.Queue[tuple[bytes, bool]] = queue.Queue(maxsize=max(1, int(queue_size)))
+        # Called on the worker thread as on_clip(playing, tag) around each clip.
+        self.on_clip: Callable[[bool, bool], None] | None = None
         self._volume = max(0.0, min(1.0, volume))
         self._muted = bool(muted)
         self._current_sound: pygame.mixer.Sound | None = None
@@ -151,10 +153,13 @@ class AudioPlayer:
         )
         self._thread.start()
 
-    def play(self, mp3_bytes: bytes) -> bool:
-        """Queue MP3 bytes for playback; returns False when the queue is full."""
+    def play(self, mp3_bytes: bytes, tag: bool = False) -> bool:
+        """Queue MP3 bytes for playback; returns False when the queue is full.
+
+        ``tag`` is handed back to ``on_clip`` when the clip plays.
+        """
         try:
-            self._queue.put_nowait(mp3_bytes)
+            self._queue.put_nowait((mp3_bytes, tag))
             return True
         except queue.Full:
             return False
@@ -247,19 +252,29 @@ class AudioPlayer:
                 self._stop_event.wait(REOPEN_RETRY_SECONDS)
                 continue
             try:
-                mp3_bytes = self._queue.get(timeout=0.25)
+                mp3_bytes, tag = self._queue.get(timeout=0.25)
             except queue.Empty:
                 continue
 
+            self._notify(True, tag)
             if self._play_clip(mp3_bytes) is False:
                 # The device died under the clip: reopen it and play it again
                 # once, so the message that was cut off is still heard.
                 self._log("Audio output stalled; reopening the audio device")
                 if self._reopen_mixer():
                     self._play_clip(mp3_bytes)
+            self._notify(False, tag)
             # The clip's decoded PCM (a few MB) is freed by now: give the
             # pages back to the OS.
             trim_heap()
+
+    def _notify(self, playing: bool, tag: bool) -> None:
+        if self.on_clip is None:
+            return
+        try:
+            self.on_clip(playing, tag)
+        except Exception as exc:  # noqa: BLE001 - never stop playback
+            self._log(f"Clip listener failed: {exc}")
 
     def _play_clip(self, mp3_bytes: bytes) -> bool | None:
         """Play one clip to the end; False when the device stalled mid-clip.
