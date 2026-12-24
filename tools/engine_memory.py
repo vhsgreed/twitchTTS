@@ -64,10 +64,11 @@ def main() -> None:
             loaded.append("edge-tts imported")
         if app.piper_engine.loaded_voices():
             loaded.append(f"piper: {', '.join(app.piper_engine.loaded_voices())}")
-        helper = app.piper_engine._worker.proc
-        if helper is not None and helper.poll() is None:
-            mb = psutil.Process(helper.pid).memory_info().rss / 1024 / 1024
-            loaded.append(f"Piper helper process {mb:.1f} MB")
+        for engine in (app.piper_engine, *app.MODEL_ENGINES.values()):
+            helper = engine._worker.proc
+            if helper is not None and helper.poll() is None:
+                mb = psutil.Process(helper.pid).memory_info().rss / 1024 / 1024
+                loaded.append(f"{engine._worker.name} helper process {mb:.1f} MB")
         label = f"{'back on' if i == len(order) - 1 else 'on'} {mode} ({result})"
         print(f"{label:34s} {rss_mb():8.1f}  {'; '.join(loaded) or '-'}")
 

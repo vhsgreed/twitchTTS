@@ -10,12 +10,15 @@ config.json
 user_voices.json
 twitch_auth.json
 twitch_auth.json.tmp
+azure_speech.json
+azure_speech.json.tmp
 dist/
 build/
 *.spec
 !twitchTTS.spec
 %temp%/
 piper-voices/
+voice-models/
 
 # eSpeak NG unpacked by the release workflow to bundle into the exe
 espeak-ng/
