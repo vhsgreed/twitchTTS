@@ -39,6 +39,10 @@ jobs:
           fi
       - name: Unit tests
         run: python -m unittest discover -s tests -t . -v
+      - name: Extension relay tests
+        if: runner.os == 'Linux'
+        run: node --test
+        working-directory: extension/relay
       - name: Smoke test, one process (Linux)
         if: runner.os == 'Linux'
         run: xvfb-run -a python tools/smoke_one_process.py

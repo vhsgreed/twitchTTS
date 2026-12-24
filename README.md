@@ -64,6 +64,8 @@ message from the window or the tray icon.
   URLs before synthesis
 - **Config-driven rules** — command prefix, special users, per-user cooldown,
   message length limit
+- **The Stage** — an optional character in OBS that speaks along with the
+  voice, and that viewers can throw tomatoes at from chat
 - **Local-only API** — all endpoints reject non-loopback origins
 
 ## Quick start
@@ -193,6 +195,12 @@ instead of by hand.
 | `twitch_events.read_messages` | `true` | Read the viewer's resub, cheer and redeem text after the alert |
 | `twitch_events.min_bits` | `1` | Cheers below this are not read |
 | `twitch_events.templates` | `{}` | Custom wording per alert, e.g. `{"raid": "Raid from {user}!"}` |
+| `stage.enabled` | `false` | Turn on [the Stage](#the-stage-let-viewers-throw-tomatoes-at-the-voice) |
+| `stage.chat_commands` | `true` | `!tomato`, `!egg` and `!rose` in chat |
+| `stage.side` | `"right"` | Where the character stands: `left` or `right` |
+| `stage.boo_count` / `stage.boo_line` | `3` / `Tough crowd.` | Hits that stop a chat message (`0` = never), and what it says then |
+| `stage.cooldown_seconds` | `1` | Seconds between throws, per viewer |
+| `stage.panel_title` / `stage.lines` | | Extension panel: its heading, and up to 6 lines viewers can make the voice say |
 | `twitch_client_id` | `""` | Twitch app client ID for sign-in; empty uses the app's own |
 | `audio.*` | `enabled: true, volume: 0.8, muted: false, queue_size: 50` | Host playback |
 
@@ -316,6 +324,25 @@ Twitch's limits, and no server or open port is needed. The token is kept in
 `twitch_auth.json` next to `config.json` (never in `config.json`), and
 **Sign out** revokes it.
 
+## The Stage: let viewers throw tomatoes at the voice
+
+The Stage gives the voice a body on your stream: a small loudspeaker
+creature whose mouth moves while it talks. Viewers type `!tomato`, `!egg` or
+`!rose` to throw things at it. Three hits while it is reading a chat message
+and it gives up on that message. A rose cleans it up.
+
+1. Open **Options... > Stage**, tick **Turn on the Stage** and save.
+2. In OBS, add a **Browser** source with the address shown there
+   (`http://localhost:8080/stage.html`), 1920 wide and 1080 high.
+3. Try the **Test throw** buttons.
+
+Start Twitch TTS before OBS. If OBS was first, press **Refresh** on the
+source. The sound still comes from the app, not from the browser source.
+
+It is off by default, needs no login, and while it is off nothing extra
+runs. There is also an optional Twitch Extension panel, where viewers aim
+their throws with the mouse: see [extension/README.md](extension/README.md).
+
 ## Chat commands
 
 | Command | Who | Effect |
@@ -324,6 +351,7 @@ Twitch's limits, and no server or open port is needed. The token is kept in
 | `!voice <name>` | everyone | Sets your personal voice |
 | `!voice` | everyone | Reports your current voice |
 | `!voice reset` | everyone | Clears your personal voice |
+| `!tomato`, `!egg`, `!rose` | everyone | Throws it at the character (with the Stage on) |
 
 Voice names match loosely (`en-us-aria-neural` == `en-US-AriaNeural`).
 Per-user voices are stored in `user_voices.json` next to `config.json` and
@@ -420,19 +448,22 @@ while away from the screen.
 - `espeak_engine.py` — optional eSpeak NG engine: calls the `espeak-ng` program for WAV
 - `twitch_events.py` — Twitch alerts: device-code sign-in, EventSub
   WebSocket, alert wording
+- `stage.py` / `stage.html` — the Stage: throwing rules, extension link, OBS overlay
+- `extension/` — optional Twitch Extension panel and its Cloudflare relay
 - `announce.py` — `SpeakerTracker`: first-chatter announcements and speaker names
 - `config.py` — config path resolution (repo dir for source, `%APPDATA%` for exe)
 - `twitchtts_app.py` — tray shell / control window; single-instance guard
 - `engine_host.py` — runs `app.py` on a thread of the window's process;
   starts, stops and restarts it in place
 
-SSE events: `log`, `voices`, `voice`, `chat`, `now_playing`, `control`.
+SSE events: `log`, `voices`, `voice`, `chat`, `now_playing`, `control`, `stage`.
 API routes (loopback-only): `/api/voices`, `/api/tts`, `/api/config` (GET/POST),
 `/api/status`, `/api/control`, `/api/voice`, `/api/piper/catalog`,
 `/api/packs` (GET: downloadable engines and their state; POST
 `{"install": ["piper", "espeak"]}` downloads them in the background),
 `/api/twitch/status` (GET), `/api/twitch/login`, `/api/twitch/logout`,
-`/api/twitch/test` (POST).
+`/api/twitch/test` (POST), `/api/stage/status` (GET), `/api/stage/link`,
+`/api/stage/test` (POST).
 
 ## License
 

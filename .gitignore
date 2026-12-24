@@ -10,6 +10,8 @@ config.json
 user_voices.json
 twitch_auth.json
 twitch_auth.json.tmp
+stage_link.json
+stage_link.json.tmp
 dist/
 build/
 *.spec
@@ -21,3 +23,9 @@ piper-voices/
 espeak-ng/
 espeak-msi/
 espeak-ng.msi
+
+# Twitch Extension: relay build state and the zip to upload
+node_modules/
+.wrangler/
+.dev.vars
+extension/*.zip

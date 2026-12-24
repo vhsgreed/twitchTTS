@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stage</title>
+<script src="https://extension-files.twitch.tv/helper/v1/twitch-ext.min.js"></script>
+<link rel="stylesheet" href="panel.css">
+</head>
+<body>
+<main id="show" hidden>
+  <h1 id="title"></h1>
+  <button id="screen" type="button" aria-describedby="status">
+    <img id="voice" src="art/voice.svg" alt="">
+    <span id="aim">Tap where it should land</span>
+  </button>
+  <div id="items" role="radiogroup" aria-label="What to throw"></div>
+  <p id="status" role="status"></p>
+  <section id="lines" hidden>
+    <h2>Make it say</h2>
+    <div id="line-list"></div>
+  </section>
+</main>
+<main id="closed">
+  <img src="art/voice.svg" alt="">
+  <p id="why">Looking for the stage...</p>
+  <button id="again" type="button" hidden>Look again</button>
+</main>
+<script src="relay.js"></script>
+<script src="panel.js"></script>
+</body>
+</html>

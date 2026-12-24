@@ -35,6 +35,7 @@ from tkinter import messagebox, ttk
 import espeak_engine
 import packs
 import piper_engine
+import stage
 import twitch_events
 import ui_theme
 from config import get_config_path, load_config, save_config
@@ -708,6 +709,7 @@ class TwitchTTSShell:
         chat_tab = make_tab("Chat reading")
         audio_tab = make_tab("Audio")
         alerts_tab = make_tab("Twitch alerts")
+        stage_tab = make_tab("Stage")
 
         def add_row(tab: tk.Widget, label: str, widget: tk.Widget, hint: tk.Widget | None = None) -> None:
             tab_rows[tab].append((label, widget, hint))
@@ -1120,6 +1122,102 @@ class TwitchTTSShell:
             hint_label(alerts_tab, "Leave empty to use the app's own."),
         )
 
+        # ---- Stage: a character in OBS that viewers throw things at.
+        stage_cfg = stage.normalize_settings(cfg.get("stage"))
+        stage_on_var = tk.BooleanVar(value=stage_cfg["enabled"])
+        add_row(
+            stage_tab, "Turn on the Stage",
+            ttk.Checkbutton(stage_tab, variable=stage_on_var),
+            hint_label(stage_tab, "A character in OBS that speaks along with the voice.\n"
+                                  "Viewers can throw things at it."),
+        )
+        stage_url = f"http://localhost:{self.port}/stage.html"
+        url_row = ttk.Frame(stage_tab)
+        url_entry = ttk.Entry(url_row, width=30)
+        url_entry.insert(0, stage_url)
+        url_entry.config(state="readonly")
+        url_entry.pack(side="left")
+
+        def copy_url() -> None:
+            win.clipboard_clear()
+            win.clipboard_append(stage_url)
+
+        ttk.Button(url_row, text="Copy", width=6, command=copy_url).pack(side="left", padx=(6, 0))
+        add_row(stage_tab, "OBS browser source", url_row,
+                hint_label(stage_tab, "Width 1920, height 1080. Save first, then add it in OBS."))
+        stage_side_var = tk.StringVar(value=stage_cfg["side"])
+        add_row(stage_tab, "Side of the screen",
+                ttk.Combobox(stage_tab, textvariable=stage_side_var, values=("left", "right"),
+                             state="readonly", width=8))
+        stage_chat_var = tk.BooleanVar(value=stage_cfg["chat_commands"])
+        add_row(stage_tab, "Chat commands", ttk.Checkbutton(stage_tab, variable=stage_chat_var),
+                hint_label(stage_tab, "  ".join(f"!{item}" for item in stage.ITEMS)))
+        boo_var = tk.StringVar(value=str(stage_cfg["boo_count"]))
+        add_row(
+            stage_tab, "Hits to stop a message",
+            ttk.Spinbox(stage_tab, from_=0, to=100, textvariable=boo_var, width=8),
+            hint_label(stage_tab, "Tomatoes and eggs while it reads a chat message. 0 = never.\n"
+                                  "Twitch alerts are always read to the end."),
+        )
+        boo_line_var = tk.StringVar(value=stage_cfg["boo_line"])
+        add_row(stage_tab, "Then it says", ttk.Entry(stage_tab, textvariable=boo_line_var, width=34))
+        throw_row = ttk.Frame(stage_tab)
+        for item in stage.ITEMS:
+            ttk.Button(
+                throw_row, text=item.capitalize(), width=8,
+                command=lambda i=item: threading.Thread(
+                    target=self._post, args=("/api/stage/test", {"item": i}), daemon=True
+                ).start(),
+            ).pack(side="left", padx=(0, 4))
+        add_row(stage_tab, "Test throw", throw_row)
+
+        link_var = tk.StringVar()
+        link_state_var = tk.StringVar(value="Optional: only for the Twitch Extension panel.")
+        link_row = ttk.Frame(stage_tab)
+        ttk.Entry(link_row, textvariable=link_var, width=22, show="*").pack(side="left")
+
+        def show_link(status: dict | None) -> None:
+            if status is None:
+                text = "Engine not running."
+            elif status.get("error"):
+                text = f"{status['error']}."
+            elif not status.get("linked"):
+                text = "Not connected. Optional: only for the Twitch Extension panel."
+            else:
+                text = {
+                    "connected": "Connected: viewers can use the panel.",
+                    "off": "Code saved. Turn on the Stage and save to connect.",
+                    "expired": "This code no longer works. Get a new one.",
+                    "replaced": "Another copy of the app is using this code.",
+                }.get(status.get("state"), "Connecting...")
+            try:
+                if win.winfo_exists():
+                    link_state_var.set(text)
+            except tk.TclError:
+                pass
+
+        def set_link(code: str) -> None:
+            def work() -> None:
+                self._on_tk(show_link, self._post_json("/api/stage/link", {"code": code}))
+                time.sleep(1.5)  # let it connect, then say how that went
+                if code:
+                    self._on_tk(show_link, self._api("/api/stage/status"))
+
+            link_var.set("")
+            threading.Thread(target=work, daemon=True).start()
+
+        ttk.Button(link_row, text="Connect", width=8,
+                   command=lambda: link_var.get().strip() and set_link(link_var.get())
+                   ).pack(side="left", padx=(6, 0))
+        ttk.Button(link_row, text="Remove", width=8,
+                   command=lambda: set_link("")).pack(side="left", padx=(4, 0))
+        add_row(stage_tab, "Extension code", link_row,
+                ttk.Label(stage_tab, textvariable=link_state_var, style="Muted.TLabel",
+                          wraplength=360, justify="left"))
+        threading.Thread(
+            target=lambda: self._on_tk(show_link, self._api("/api/stage/status")), daemon=True
+        ).start()
+
         quality_rows: list[tk.Widget] = []
         for tab, rows in tab_rows.items():
             grid_row = 0
@@ -1193,6 +1291,14 @@ class TwitchTTSShell:
                         k: v.get().strip() for k, v in template_vars.items()
                         if v.get().strip() and v.get().strip() != twitch_events.EVENT_TYPES[k].template
                     },
+                },
+                "stage": {
+                    **stage_cfg,
+                    "enabled": stage_on_var.get(),
+                    "side": stage_side_var.get(),
+                    "chat_commands": stage_chat_var.get(),
+                    "boo_count": int(float(boo_var.get() or 0)),
+                    "boo_line": boo_line_var.get(),
                 },
                 "audio": {
                     "volume": max(0.0, min(1.0, volume_var.get() / 100.0)),

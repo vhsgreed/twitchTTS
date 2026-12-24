@@ -1,0 +1,20 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Stage: connect your app</title>
+<script src="https://extension-files.twitch.tv/helper/v1/twitch-ext.min.js"></script>
+<link rel="stylesheet" href="panel.css">
+</head>
+<body>
+<main class="config">
+  <h1>Connect Twitch TTS on your PC</h1>
+  <p>Get a pairing code here, then paste it in Twitch TTS under Options, Stage, Extension code.</p>
+  <button id="pair" class="primary" type="button" disabled>Get a pairing code</button>
+  <textarea id="code" aria-label="Pairing code" readonly hidden></textarea>
+  <p id="note" role="status">Getting a new code disconnects an app that used the old one.</p>
+</main>
+<script src="relay.js"></script>
+<script src="config.js"></script>
+</body>
+</html>

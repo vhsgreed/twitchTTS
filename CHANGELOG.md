@@ -6,6 +6,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- The Stage (Options > Stage, off by default): a character for OBS whose
+  mouth moves with the voice. Viewers throw `!tomato`, `!egg` and `!rose` at
+  it from chat. Three hits during a chat message and it gives up on that
+  message; Twitch alerts are always read to the end. It is a browser source
+  at `http://localhost:8080/stage.html` and needs no login.
+- Optional Twitch Extension for the Stage in `extension/`: a panel where
+  viewers aim their throws and make the voice say lines the streamer wrote.
+  The app connects out to a small relay you host yourself (it fits
+  Cloudflare's free plan), so no port is opened on the PC.
+
 ## [0.6.0] - 2026-12-19
 
 ### Changed
