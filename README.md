@@ -114,7 +114,7 @@ pip install -r requirements.txt
 python twitchtts_app.py
 ```
 
-The edge-tts voices need `edge-tts>=7.4.2`: Microsoft's speech service rejects
+The edge-tts voices need `edge-tts>=7.4.3`: Microsoft's speech service rejects
 older edge-tts releases with `403 Invalid response status`. A daily
 workflow raises this pin when a newer edge-tts passes a synthesis test;
 upgrade with `pip install -U edge-tts`.
