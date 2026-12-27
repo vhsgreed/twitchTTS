@@ -15,6 +15,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   are now logged too, so silence can be told apart from Twitch sending
   nothing.
 
+### Changed
+
+- Require `edge-tts>=7.4.3` (latest release; older versions can be
+  rejected by Microsoft's speech service).
+
 ## [0.6.0] - 2026-12-19
 
 ### Changed
