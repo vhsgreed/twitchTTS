@@ -22,6 +22,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - None of the three is ever used as a fallback, so an Azure quota is only
   spent when Azure is the picked engine.
 
+### Changed
+
+- Require `edge-tts>=7.4.3` (latest release; older versions can be
+  rejected by Microsoft's speech service).
+
 ### Fixed
 
 - The engine and voice picked in the main window are remembered after the
