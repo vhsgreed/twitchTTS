@@ -18,6 +18,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   The app connects out to a small relay you host yourself (it fits
   Cloudflare's free plan), so no port is opened on the PC.
 
+### Changed
+
+- Require `edge-tts>=7.4.3` (latest release; older versions can be
+  rejected by Microsoft's speech service).
+
 ## [0.6.0] - 2026-12-19
 
 ### Changed
