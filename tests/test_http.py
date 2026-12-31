@@ -482,6 +482,70 @@ class WebUIToggleTests(HTTPTestBase):
             self.assertTrue(saved["web_ui"])
 
 
+class RememberChoiceTests(HTTPTestBase):
+    """An engine or voice picked in the main window survives a restart."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "config.json"
+        start = {"twitch_channel": "chan", "tts_mode": "piper", "espeak_voice": "en-us"}
+        self.write(start)
+        for patcher in (
+            mock.patch.dict("os.environ", {"TWITCHTTS_CONFIG_DIR": tmp.name}),
+            mock.patch.object(app, "CONFIG", dict(start)),
+            mock.patch.object(app, "TTS_MODE", "piper"),
+            mock.patch.object(app, "ESPEAK_VOICE", "en-us"),
+            mock.patch.object(app, "mode_unsupported", return_value=None),
+            mock.patch.object(app, "_load_engine"),
+            mock.patch.object(app, "_release_engine"),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.addCleanup(app.engine_ready.set)
+
+    def write(self, cfg):
+        self.path.write_text(json.dumps(cfg), encoding="utf-8")
+
+    def saved(self):
+        return json.loads(self.path.read_text(encoding="utf-8"))
+
+    def post(self, path, payload):
+        return self.request("POST", path, body=json.dumps(payload),
+                            headers={"Content-Type": "application/json"})[0]
+
+    def test_each_engine_is_saved(self):
+        for mode in ("espeak", "edge", "system", "piper"):
+            with self.subTest(mode=mode):
+                self.assertEqual(self.post("/api/voice", {"mode": mode}), 200)
+                self.assertEqual(self.saved()["tts_mode"], mode)
+        self.assertEqual(self.saved()["twitch_channel"], "chan")
+
+    def test_voice_is_saved_under_its_engine(self):
+        self.assertEqual(self.post("/api/voice", {"mode": "espeak", "voice": "sv"}), 200)
+        self.assertEqual(self.saved()["espeak_voice"], "sv")
+        self.assertNotIn("tts_voice", self.saved())
+
+    def test_voice_pick_on_a_fallback_engine_keeps_the_saved_engine(self):
+        with mock.patch.object(app, "TTS_MODE", "espeak"):
+            self.assertEqual(self.post("/api/voice", {"voice": "sv"}), 200)
+        self.assertEqual(self.saved()["tts_mode"], "piper")
+        self.assertEqual(self.saved()["espeak_voice"], "sv")
+
+    def test_changes_the_window_wrote_are_kept(self):
+        self.write({**self.saved(), "setup_done": True})
+        self.assertEqual(self.post("/api/voice", {"mode": "espeak"}), 200)
+        self.assertTrue(self.saved()["setup_done"])
+        self.write({**self.saved(), "setup_done": "later"})
+        self.assertEqual(self.post("/api/config", {"max_chars": app.MAX_CHARS}), 200)
+        self.assertEqual(self.saved()["setup_done"], "later")
+
+    def test_unwritable_config_still_switches(self):
+        with mock.patch.object(app, "save_config", side_effect=OSError("read-only")):
+            self.assertEqual(self.post("/api/voice", {"mode": "espeak"}), 200)
+            self.assertEqual(app.TTS_MODE, "espeak")
+
+
 class BundleExposureTests(HTTPTestBase):
     def setUp(self):
         # Simulates the bundle directory holding config and sources next to

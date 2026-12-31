@@ -27,8 +27,8 @@ API key and no account, and its default voices run offline on your own PC.
    command prefix** under Options... > General.
 4. **Pick a voice.** Choose an engine and voice in the main window: natural
    offline voices (Piper), Windows' built-in voices, a light robotic voice
-   (eSpeak NG), or Microsoft's cloud voices. Viewers can choose their own
-   with `!voice <name>`.
+   (eSpeak NG), or Microsoft's cloud voices. The app remembers your choice.
+   Viewers can choose their own with `!voice <name>`.
 5. **Put it on stream.** The speech plays through your default speakers, so
    it is in your stream as soon as OBS Studio or Streamlabs
    captures desktop audio. To control its volume separately, use OBS's
