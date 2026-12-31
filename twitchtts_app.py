@@ -686,20 +686,36 @@ class TwitchTTSShell:
         win = tk.Toplevel(self.root)
         ui_theme.style_toplevel(win)
         win.title("Twitch TTS Options")
-        win.resizable(False, False)
+        win.withdraw()
+        win.resizable(True, True)
         win.transient(self.root)
-        win.grab_set()
 
         outer = ttk.Frame(win, padding=12)
         outer.pack(fill="both", expand=True)
         notebook = ttk.Notebook(outer)
-        notebook.pack(fill="both", expand=True)
+        # Reserve the action row before the notebook gets the remaining space.
+        btns = ttk.Frame(outer)
+        btns.pack(side="bottom", fill="x", pady=(4, 0))
+        pages = []
 
         tab_rows: dict[tk.Widget, list] = {}
 
         def make_tab(title: str) -> ttk.Frame:
-            tab = ttk.Frame(notebook, padding=10)
-            notebook.add(tab, text=title)
+            page = ttk.Frame(notebook)
+            notebook.add(page, text=title)
+            canvas = tk.Canvas(page, width=1, height=1, highlightthickness=0,
+                               borderwidth=0, background=ui_theme.colors()["bg"])
+            bar = ttk.Scrollbar(page, orient="vertical", command=canvas.yview)
+            bar.pack(side="right", fill="y")
+            canvas.configure(yscrollcommand=bar.set)
+            horizontal = ttk.Scrollbar(page, orient="horizontal", command=canvas.xview)
+            horizontal.pack(side="bottom", fill="x")
+            canvas.configure(xscrollcommand=horizontal.set)
+            canvas.pack(fill="both", expand=True)
+            tab = ttk.Frame(canvas, padding=10)
+            canvas.create_window(0, 0, window=tab, anchor="nw")
+            tab.bind("<Configure>", lambda _: canvas.configure(scrollregion=canvas.bbox("all")))
+            pages.append((canvas, tab))
             tab_rows[tab] = []
             return tab
 
@@ -1259,11 +1275,19 @@ class TwitchTTSShell:
                 after_save()
                 self._restart_engine()
 
-        btns = ttk.Frame(outer)
-        btns.pack(fill="x", pady=(4, 0))
+        # Measure after populating the tabs. Allow for the taskbar and title bar.
+        win.update_idletasks()
+        for canvas, tab in pages:
+            canvas.configure(width=tab.winfo_reqwidth(), height=tab.winfo_reqheight())
+        notebook.pack(fill="both", expand=True)
+        win.maxsize(win.winfo_screenwidth(), max(320, win.winfo_screenheight() - 110))
         ttk.Button(btns, text="Save", command=on_save, style="Accent.TButton").pack(side="right")
         ttk.Button(btns, text="Save & Restart", command=on_save_restart).pack(side="right", padx=6)
         ttk.Button(btns, text="Cancel", command=win.destroy).pack(side="right")
+        win.update_idletasks()
+        win.minsize(btns.winfo_reqwidth() + 24, 300)
+        win.deiconify()
+        win.grab_set()
 
     def _apply_theme(self, choice: str) -> None:
         """Switch light/dark without a restart (ttk widgets follow the style)."""
