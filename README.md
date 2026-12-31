@@ -310,6 +310,14 @@ recipient. While bits or redeem alerts are on, the chat copy of a cheer or
 a redeem is not read again by chat reading. If your alert box already reads
 messages with its own TTS, untick **Read viewer messages** (or that alert).
 
+**Checking it works.** Under **Twitch account**, Options shows since when
+the app has been listening, the last alert Twitch sent and whether it was
+read (and if not, why), plus any alert type Twitch refused. Every alert
+Twitch sends is also logged in the main window. **Test** only speaks a
+sample; to see a real alert arrive from Twitch without waiting for a
+viewer, make a cheap channel point reward and redeem it on your own
+channel, or follow from a second account.
+
 It uses Twitch [EventSub](https://dev.twitch.tv/docs/eventsub/) over a
 WebSocket, which is free: alerts for your own channel cost nothing against
 Twitch's limits, and no server or open port is needed. The token is kept in

@@ -114,6 +114,7 @@ class FakeTwitch:
         self.polls = 0
         self.approve_after = 2
         self.reconnect_once = False
+        self.reject = {}
         self.port = None
 
     def token_pair(self):
@@ -158,6 +159,10 @@ class FakeTwitch:
         if not self.valid_tokens.get(token) or request.headers.get("Client-Id") != "cid":
             return web.json_response({"status": 401, "message": "bad"}, status=401)
         body = await request.json()
+        if body["type"] in self.reject:
+            status = self.reject[body["type"]]
+            return web.json_response({"status": status, "message": "subscription missing proper authorization"},
+                                     status=status)
         self.subscriptions.append(body)
         return web.json_response({"data": [{"id": uuid.uuid4().hex, "cost": 0}]}, status=202)
 
@@ -296,6 +301,32 @@ class EndToEndTests(unittest.IsolatedAsyncioTestCase):
         self.client.configure({"enabled": True, "events": events})
         await self.sign_in()
         self.assertEqual([s["type"] for s in self.fake.subscriptions], ["channel.raid"])
+
+    async def test_status_shows_last_event_and_why_it_was_quiet(self):
+        await self.sign_in()
+        status = self.client.status()
+        self.assertGreater(status["connected_at"], 0)
+        self.assertIsNone(status["last_event"])
+        self.client.settings["min_bits"] = 500
+        await self.fake.notify("channel.cheer", {"user_name": "Fan", "bits": 100, "message": "hi"})
+        await wait_for(lambda: self.client.last_event is not None)
+        last = self.client.status()["last_event"]
+        self.assertEqual((last["kind"], last["read"]), ("cheer", False))
+        self.assertIn("minimum", last["why"])
+        self.assertTrue(any("not read" in line for line in self.logs))
+        await self.fake.notify("channel.follow", {"user_name": "NewFan"})
+        await wait_for(lambda: self.alerts)
+        self.assertEqual(self.client.status()["last_event"]["kind"], "follow")
+        self.assertTrue(self.client.status()["last_event"]["read"])
+
+    async def test_refused_type_is_reported_and_the_rest_still_work(self):
+        self.fake.reject["channel.follow"] = 403
+        await self.sign_in()
+        problems = self.client.status()["problems"]
+        self.assertEqual(list(problems), ["follow"])
+        self.assertIn("403", problems["follow"])
+        self.assertNotIn("follow", self.client.subscribed_now())
+        self.assertIn("raid", self.client.subscribed_now())
 
     async def test_no_client_id_explains(self):
         self.client.client_id = ""
